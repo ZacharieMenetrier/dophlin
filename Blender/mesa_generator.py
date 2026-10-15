@@ -95,20 +95,11 @@ STUB_SPACING   = 25.0       #   clusters at least this far apart (m)
 OVERLAP        = 0.3        #   rocks may bite into each other by up to this share of their size
                             #   (0 = touching only); overlapping ones differ in height by 30 %+
 
-APPROACH       = 8.0        # waterfalls: the water speeds up over this many meters before the lip,
-APPROACH_ROWS  = (-8.0, -6.5, -5.0, -4.0, -3.0, -2.0, -1.5, -1.0, -0.5)  # cut into rows here (m, 0 = lip)
-FLOW_SPEED     = (0.5, 2.0) #   from this speed (m/s) to this one at the lip; then it falls under GRAVITY
-GRAVITY        = 9.81
-POOL           = 4.0        # plunge pools: the lake's surface this many meters around a fall's foot
-                            #   knows its distance to the impact (foam ring, standing ripples)
-DIST_TEXEL     = 0.5        # water distance map (per tile, for the shader): meters per texel,
-DIST_RANGE     = (-2.0, 30.0) #   and the distances it holds (m; shore distance is negative on land)
-
 GRASS_DENSITY  = 0.1        # grass cards per square meter of flat ground floor and bridge deck (0 = none)
 GRASS_SIZE     = 0.5        # a card is this wide and tall (m), standing on the ground, random heading
 GRASS_MARGIN   = 0.1        # extra room (m) between a card's footprint and any cliff, rock, water or deck edge
 
-MATERIALS      = {"Mesas": "Land", "Bridges": "Land", "Water": "Water", "Grass": "Grass"}   # material per object:
+MATERIALS      = {"Mesas": "Land", "Bridges": "Land", "Grass": "Grass"}   # material per object:
                             # an existing material of that name is used (make your own once in
                             # the .blend and it sticks); a missing one is made in a plain color
 
@@ -117,9 +108,8 @@ MATERIALS      = {"Mesas": "Land", "Bridges": "Land", "Water": "Water", "Grass":
 # ---------- world scale ----------
 # The same world, WORLD_SCALE times bigger: every length of the landscape (land, lakes, rivers,
 # bridges, rocks) is multiplied by it here, and so are the lengths written in the code (`* S`),
-# so the same SEED gives the same shapes. Left as they are: the water's motion (APPROACH,
-# APPROACH_ROWS, FLOW_SPEED, GRAVITY, POOL: the water shader has them too), DIST_TEXEL (texels
-# per meter) and the grass (player-sized: more cards, not bigger ones).
+# so the same SEED gives the same shapes. Left as they are: the grass (player-sized: more cards,
+# not bigger ones).
 S = WORLD_SCALE
 AREA *= S
 HEIGHTS = [h * S for h in HEIGHTS]
@@ -135,7 +125,6 @@ PILLAR_HEIGHT = tuple(v * S for v in PILLAR_HEIGHT)
 PILLAR_WIDTH = tuple(v * S for v in PILLAR_WIDTH)
 DEBRIS_SIZE = tuple(v * S for v in DEBRIS_SIZE)
 STUB_SPACING *= S
-DIST_RANGE = tuple(v * S for v in DIST_RANGE)
 
 rng = random.Random(SEED)
 CELL = AREA / GRID
@@ -146,7 +135,6 @@ TIERS = len(HEIGHTS)
 H = [0.0] + list(HEIGHTS)       # height of each tier, tier 0 = ground
 WATER = set()                   # labels that are water (lakes, river channels)
 FALLS = []                      # waterfalls: (mouth ends, flow direction, label below, label above)
-RIVER_FLOW = []                 # river channels: (label, outline, centre line from upstream to downstream)
 
 
 # ---------- small helpers ----------
@@ -225,7 +213,7 @@ def material(name):
     if mat is None:
         mat = bpy.data.materials.new(name)
         color = {"Land": (0.55, 0.42, 0.3, 1), "Bridge": (0.45, 0.43, 0.4, 1),
-                 "Water": (0.15, 0.35, 0.6, 1), "Grass": (0.3, 0.55, 0.2, 1)}.get(name, (0.8, 0.8, 0.8, 1))
+                 "Grass": (0.3, 0.55, 0.2, 1)}.get(name, (0.8, 0.8, 0.8, 1))
         mat.diffuse_color = color                       # viewport (Solid > Material color)
         mat.use_nodes = True
         mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = color
@@ -1348,10 +1336,6 @@ def add_rivers(arcs, lakes):
             wet.append(end[2])
         cut(arcs, back[1], back[2], None)
         ends = [(back[1], back[2])] + [(m[0], m[1]) for m in mouths] + [(end[0], end[1])]
-        for j in range(len(ends) - 1):   # the channel on each level, for the water's flow direction
-            s0, s1 = sides(ends, bends, j, 0), sides(ends, bends, j, 1)
-            RIVER_FLOW.append((wet[j], [tuple(map(float, p)) for p in s0 + s1[::-1]],
-                               [tuple((np.array(p) + q) / 2) for p, q in zip(s0, s1)]))
         for j, (M1, M2, seg) in enumerate(mouths):
             cut(arcs, M1, M2, (wet[j], wet[j + 1]))
             v = np.array([M2[1] - M1[1], M1[0] - M2[0]]) / max(math.dist(M1, M2), 1e-9)
@@ -1652,69 +1636,10 @@ def add_bridges(height, L):
 
 
 # ---------- step 6: water ----------
-def flow_v(prof):
-    """s and τ of each point of a waterfall's profile: the distance along the water's way from
-    the lip (the last point) over the curl and down, and the time the water takes to get there,
-    leaving the lip at FLOW_SPEED[1] and speeding up under GRAVITY (exact on straight segments).
-    The first point, under the fall, gets the bottom's."""
-    s, tau = [0.0] * len(prof), [0.0] * len(prof)
-    top = prof[-1][1]
-    speed = lambda z: math.sqrt(FLOW_SPEED[1] ** 2 + 2 * GRAVITY * max(top - z, 0.0))
-    for i in range(len(prof) - 2, 0, -1):
-        ds = math.dist(prof[i], prof[i + 1]); dz = prof[i + 1][1] - prof[i][1]
-        v0, v1 = speed(prof[i + 1][1]), speed(prof[i][1])
-        s[i] = s[i + 1] + ds
-        tau[i] = tau[i + 1] + (ds * (v1 - v0) / (GRAVITY * dz) if abs(dz) > 1e-6 else ds / v0)
-    s[0], tau[0] = s[1], tau[1]
-    return s, tau
-
-
-def approach_tau(s):
-    """τ upstream of the lip (s <= 0, negative): the speed grows linearly in s from FLOW_SPEED[0]
-    APPROACH meters up to FLOW_SPEED[1] at the lip."""
-    a, b = FLOW_SPEED[1], (FLOW_SPEED[1] - FLOW_SPEED[0]) / APPROACH
-    s = max(s, -APPROACH)
-    return -math.log(a / (a + b * s)) / b if b else s / a
-
-
-def cut_approaches(obj, deep):
-    """Upstream of each lip, the water above is cut into rows across the fall (APPROACH_ROWS) and
-    along its sides, so the approach strip has its own vertices welded into the surface.
-    Vertices keep their indices (new ones are added)."""
-    bm = bmesh.new(); bm.from_mesh(obj.data)
-    for M1, M2, v, lo, hi in FALLS:
-        zs = H[hi] + deep
-        along = (M2 - M1) / np.linalg.norm(M2 - M1); length = float(np.linalg.norm(M2 - M1))
-        def surface():                      # up-facing faces of the water just above the lip
-            out = []
-            for f in bm.faces:              # (its bounds across and along the fall overlap the strip's)
-                if f.normal.z > 0.9 and all(abs(w.co.z - zs) < 1e-4 for w in f.verts):
-                    a = [float(np.dot(np.array(w.co[:2]) - M1, along)) for w in f.verts]
-                    d = [float(np.dot(np.array(w.co[:2]) - M1, v)) for w in f.verts]
-                    if max(a) > 1e-3 and min(a) < length - 1e-3 and max(d) > -APPROACH + 1e-3 and min(d) < -1e-3:
-                        out.append(f)
-            return out
-        cuts = [(M1, along), (M2, along)] + [(M1 + v * r, v) for r in APPROACH_ROWS]
-        for point, normal in cuts:
-            fs = surface()
-            geom = list(fs) + list({e for f in fs for e in f.edges}) + list({w for f in fs for w in f.verts})
-            bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-6, plane_co=(float(point[0]), float(point[1]), zs),
-                                   plane_no=(float(normal[0]), float(normal[1]), 0.0))
-    bm.to_mesh(obj.data); bm.free(); obj.data.update()
-
-
-def approach_face(f, M1, along, length, v):
-    """True if face f's centre lies in the approach strip of the fall at M1 (along, length, v)."""
-    c = np.array(f.calc_center_median()[:2]) - M1
-    return 0 < np.dot(c, along) < length and -APPROACH < np.dot(c, v) < 0
-
-
-def plunge_pools(obj, deep):
+def open_fall_feet(obj, deep):
     """Where a waterfall lands, the water below is open to it: its surface is cut away exactly
     under the fall (the rectangle from the mouth out to the fall's front, `deep` wide) so the fall
-    runs into the lake. Around that hole the surface is cut out to POOL meters (beside and in front
-    of the fall): the plunge pool, whose faces pool_face() finds. Vertices keep their indices
-    (new ones are added, only faces are removed)."""
+    runs into the lake. Vertices keep their indices (new ones are added, only faces are removed)."""
     bm = bmesh.new(); bm.from_mesh(obj.data)
     for M1, M2, v, lo, hi in FALLS:
         zs = H[lo] + deep
@@ -1723,16 +1648,14 @@ def plunge_pools(obj, deep):
             d = np.array(co[:2]) - M1
             return float(np.dot(d, along)), float(np.dot(d, v))
         def surface():                      # up-facing faces of the water at the fall's foot
-            out = []                        # (their bounds overlap the pool's)
+            out = []                        # (their bounds overlap the hole's)
             for f in bm.faces:
                 if f.normal.z > 0.9 and all(abs(w.co.z - zs) < 1e-4 for w in f.verts):
                     a, d = zip(*(local(w.co) for w in f.verts))
-                    if max(a) > -POOL - 1e-3 and min(a) < length + POOL + 1e-3 and max(d) > -1e-3 and min(d) < deep + POOL + 1e-3:
+                    if max(a) > 1e-3 and min(a) < length - 1e-3 and max(d) > 1e-3 and min(d) < deep - 1e-3:
                         out.append(f)
             return out
-        cuts = ((M1, along), (M2, along), (M1 + v * deep, v), (M1, v),
-                (M1 - along * POOL, along), (M2 + along * POOL, along), (M1 + v * (deep + POOL), v))
-        for point, normal in cuts:
+        for point, normal in ((M1, along), (M2, along), (M1 + v * deep, v), (M1, v)):
             fs = surface()
             geom = list(fs) + list({e for f in fs for e in f.edges}) + list({w for f in fs for w in f.verts})
             bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-6, plane_co=(float(point[0]), float(point[1]), zs),
@@ -1746,132 +1669,28 @@ def plunge_pools(obj, deep):
     bm.to_mesh(obj.data); bm.free(); obj.data.update()
 
 
-def pool_face(c, z, deep):
-    """The fall whose plunge pool holds the up-facing face with centre c (xy) at height z:
-    (M1, along, length, v), or None."""
-    for M1, M2, v, lo, hi in FALLS:
-        if abs(z - (H[lo] + deep)) > 1e-4:
-            continue
-        along = (M2 - M1) / np.linalg.norm(M2 - M1); length = float(np.linalg.norm(M2 - M1))
-        a, d = float(np.dot(c - M1, along)), float(np.dot(c - M1, v))
-        if -POOL < a < length + POOL and 0 < d < deep + POOL:
-            return M1, along, length, v
-    return None
-
-
-def round_falls(obj, round_n):
-    """Custom normals: the waterfalls' curved faces (front, curl) get the smooth normal of the
-    profile at each vertex, so the bend shades as round; everything else keeps its flat face normal,
-    so the rest of the water looks the same."""
-    me = obj.data
-    if hasattr(me, "use_auto_smooth"):          # Blender < 4.1 needs this for custom normals
-        me.use_auto_smooth = True
-    normals = [None] * len(me.loops)
-    for poly in me.polygons:
-        curved = all(vi in round_n for vi in poly.vertices) and \
-                 abs(poly.normal.dot(Vector((*round_n[poly.vertices[0]][1], 0.0)))) < 0.1   # (not the end caps)
-        for li, vi in zip(poly.loop_indices, poly.vertices):
-            normals[li] = round_n[vi][0] if curved else poly.normal
-    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
-    me.normals_split_custom_set(normals)
-    me.update()
-
-def water_distances(by, walls):
-    """The water's distance map, one texel per DIST_TEXEL meters over the whole tile (rows along +y),
-    two distances in meters packed as 16 bits each over DIST_RANGE (R low half, G high half):
-    R: to the shore of the water body the texel lies in (its walls only: not the map's edge, the
-       waterfalls' mouths or their feet); outside the water, minus the distance to the nearest
-       shore, so the distance stays linear across it.
-    G: to the nearest waterfall lip of the body the texel lies in (DIST_RANGE[1] if none).
-    Returns (the packed texels, uint32, row by row, texels per side)."""
-    n = int(round(AREA / DIST_TEXEL))
-    c = (np.arange(n) + 0.5) * DIST_TEXEL - AREA / 2
-    X, Y = np.meshgrid(c, c)                    # [row j (y), column i (x)]
-    body = np.full((n, n), -1, int)
-    for lab, tris in by.items():                # which body each texel lies in
-        for tri in tris:
-            P = np.array([node_xy(p) for p in tri])
-            i0, j0 = np.clip(np.floor((P.min(0) + AREA / 2) / DIST_TEXEL).astype(int), 0, n - 1)
-            i1, j1 = np.clip(np.ceil((P.max(0) + AREA / 2) / DIST_TEXEL).astype(int), 0, n - 1)
-            x, y = X[j0:j1 + 1, i0:i1 + 1], Y[j0:j1 + 1, i0:i1 + 1]
-            ins = np.ones(x.shape, bool)
-            for k in range(3):                  # counter-clockwise: left of every edge
-                (ax, ay), (bx, by_) = P[k], P[(k + 1) % 3]
-                ins &= (bx - ax) * (y - ay) - (by_ - ay) * (x - ax) >= 0
-            body[j0:j1 + 1, i0:i1 + 1][ins] = lab
-    lips = defaultdict(list)
-    for M1, M2, v, lo, hi in FALLS:
-        lips[hi].append((tuple(M1), tuple(M2)))
-    lo_d, hi_d = DIST_RANGE
-    def arr(segs):                              # segments as an (n, 2, 2) array, with their bounds
-        sg = np.array(segs, float).reshape(-1, 2, 2)
-        return sg, sg.min(1), sg.max(1)
-    every = arr([s for ws in walls.values() for s in ws])
-    walls = defaultdict(lambda: arr([]), {lab: arr(ws) for lab, ws in walls.items()})
-    lips = defaultdict(lambda: arr([]), {lab: arr(ls) for lab, ls in lips.items()})
-    def dist(px, py, sg):                       # distance from the points to the nearest of segs
-        if not len(sg):
-            return np.full(px.shape, np.inf)
-        A, E = sg[:, 0], sg[:, 1] - sg[:, 0]
-        P = np.stack([px, py], -1)[:, None]
-        t = np.clip(((P - A) * E).sum(-1) / np.maximum((E * E).sum(-1), 1e-12), 0, 1)
-        return np.linalg.norm(P - A - E * t[..., None], axis=-1).min(1)
-    def near(segs, x0, y0, x1, y1, reach):      # the segments within reach of a box
-        sg, lo, hi = segs
-        return sg[(lo[:, 0] < x1 + reach) & (hi[:, 0] > x0 - reach) & (lo[:, 1] < y1 + reach) & (hi[:, 1] > y0 - reach)]
-    R, G = np.full((n, n), hi_d), np.full((n, n), hi_d)
-    B = 50                                       # blocks of B x B texels
-    for j in range(0, n, B):
-        for i in range(0, n, B):
-            bx, by_, bb = X[j:j + B, i:i + B].ravel(), Y[j:j + B, i:i + B].ravel(), body[j:j + B, i:i + B].ravel()
-            box = (bx.min(), by_.min(), bx.max(), by_.max())
-            r, g = np.full(bx.shape, hi_d), np.full(bx.shape, hi_d)
-            out = bb < 0
-            if out.any():                        # outside the water: minus the nearest shore
-                r[out] = -np.minimum(dist(bx[out], by_[out], near(every, *box, -lo_d)), -lo_d)
-            for lab in set(bb[~out].tolist()):
-                m = bb == lab
-                r[m] = dist(bx[m], by_[m], near(walls[lab], *box, hi_d))
-                g[m] = dist(bx[m], by_[m], near(lips[lab], *box, hi_d))
-            R[j:j + B, i:i + B] = r.reshape(R[j:j + B, i:i + B].shape)
-            G[j:j + B, i:i + B] = g.reshape(G[j:j + B, i:i + B].shape)
-    enc = lambda d: np.round(np.clip((d - lo_d) / (hi_d - lo_d), 0, 1) * 65535).astype(np.uint32)
-    return (enc(R) | enc(G) << 16).ravel(), n
-
-
 def add_water(tops):
     """The water, one closed object "Water": every lake and river channel filled to WATER_LEVEL
     of its depth, exactly: bottom on the floor, sides on the walls, islands left out (no side
     face along the map's edge: where tiles meet, the water runs on instead of ending in a wall).
     Each waterfall is a slab as thick as the water, lying on the cliff face across the whole notch:
     it curls over the lip in 6 vertices and plunges straight down to the surface of the water
-    below. The lake's wall at the notch is left open, so the lake runs straight into the fall.
-    Waterfall attributes, on the falls and their approach strips only (APPROACH meters of the water
-    above, cut into rows): UV0 "Fall" = (u meters across, s signed meters along the water's way,
-    0 at the lip, growing downstream), UV1 "FallTime" = (τ seconds from the lip, negative upstream;
-    1 on fall geometry, 0 on every other face).
-    Plunge pools (POOL meters around each fall's foot): UV0 "Fall" = (u meters along the foot,
-    meters out from the fall's front), UV1 "FallTime" = (the fall's width, 2).
-    UV2 "Flow": the river channels' flow direction (unit xy), 0 on lakes.
-    Mesh property "water_distances": the distance map (water_distances()), its size, the map's
-    size and DIST_RANGE in "water_distances_info"."""
+    below. The lake's wall at the notch is left open, so the lake runs straight into the fall."""
     deep = WATER_LEVEL * LAKE_DEPTH
-    verts, faces, flow, ends = [], [], {}, []
-    round_n = {}                         # fall vertex -> (smooth normal, direction along the lip)
+    verts, faces = [], []
     def V(x, y, z):
         verts.append((float(x), float(y), float(z))); return len(verts) - 1
-    by, walls = defaultdict(list), defaultdict(list)
+    by = defaultdict(list)
     for tri, lab in tops:
         if lab in WATER:
             P = [node_xy(n) for n in tri]
             if (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) - (P[2][0] - P[0][0]) * (P[1][1] - P[0][1]) < 0:
                 tri = tri[::-1]          # counter-clockwise
             by[lab].append(tri)
-    def at_mouth(lab, a, b, feet=False):
-        """True if the rim edge a-b of lake `lab` lies along the mouth of a waterfall it feeds
-        (feet: or at the foot of one falling into it)."""
+    def at_mouth(lab, a, b):
+        """True if the rim edge a-b of lake `lab` lies along the mouth of a waterfall it feeds."""
         for M1, M2, v, lo, hi in FALLS:
-            if hi != lab and not (feet and lo == lab):
+            if hi != lab:
                 continue
             e = M2 - M1; el = float(np.dot(e, e))
             def on(p):
@@ -1895,88 +1714,21 @@ def add_water(tops):
             if at_mouth(lab, a, b):
                 continue                 # the lake opens into the waterfall here
             faces.append((bot[a], bot[b], top[b], top[a]))
-            if not at_mouth(lab, a, b, feet=True):
-                walls[lab].append((node_xy(a), node_xy(b)))   # a shore (not under a fall)
     for M1, M2, v, lo, hi in FALLS:          # waterfalls: the profile across the lip, swept along it
         lip = H[hi]                      # the notch floor, at the wall's new top
         prof = [(0.0, H[lo] + deep), (deep, H[lo] + deep)] + \
                [(deep * math.cos(a), lip + deep * math.sin(a)) for a in np.linspace(0, math.pi / 2, 6)]
         prof[-1] = (0.0, lip + deep)                     # on the cliff face, level with the water above
-        down, tau = flow_v(prof)
-        prof.append((0.0, lip)); down.append(down[-1]); tau.append(tau[-1])   # the lake's depth at the cliff: left open below
+        prof.append((0.0, lip))                          # the lake's depth at the cliff: left open below
         ring = [[V(*(M + v * s), z) for s, z in prof] for M in (M1, M2)]
         m = len(prof)
-        # normals of the curl: the front and the curl's vertices (1..7) point away from the arc's
-        # centre (0, lip), so the bend shades as a quarter cylinder and meets the front and the lake flat
-        along = (M2 - M1) / np.linalg.norm(M2 - M1)
-        for r in ring:
-            for i in range(1, m - 1):
-                ns, nz = (1.0, 0.0) if i == 1 else (prof[i][0] / deep, (prof[i][1] - lip) / deep)
-                round_n[r[i]] = (Vector((v[0] * ns, v[1] * ns, nz)), along)
-        for u, r in zip((0.0, float(np.linalg.norm(M2 - M1))), ring):
-            for i, vi in enumerate(r):
-                flow[vi] = (u, down[i], tau[i], len(ends))
         faces.append(tuple(ring[0][::-1])); faces.append(tuple(ring[1]))
-        ends.append((M1, M2, v))
         faces += [(ring[0][i], ring[0][(i + 1) % m], ring[1][(i + 1) % m], ring[1][i]) for i in range(m)
                   if i not in (0, m - 2)]                # (not the face across the lake's mouth, nor the underside)
     if not faces:
         return None
     obj = make_object("Water", verts, faces)
-    plunge_pools(obj, deep)
-    cut_approaches(obj, deep)
-    round_falls(obj, round_n)
-    me = obj.data
-    while me.uv_layers:
-        me.uv_layers.remove(me.uv_layers[0])
-    uv0 = me.uv_layers.new(name="Fall"); uv1 = me.uv_layers.new(name="FallTime"); uv2 = me.uv_layers.new(name="Flow")
-    for l in me.loops:                   # lakes: no attributes, flag 0, no flow
-        uv0.data[l.index].uv = uv1.data[l.index].uv = uv2.data[l.index].uv = (0.0, 0.0)
-    bm = bmesh.new(); bm.from_mesh(me); bm.faces.ensure_lookup_table()
-    for poly in me.polygons:
-        co = [np.array(me.vertices[vi].co[:2]) for vi in poly.vertices]
-        if all(vi in flow for vi in poly.vertices):          # the fall's slab
-            M1, M2, v = ends[flow[poly.vertices[0]][3]]
-            along = (M2 - M1) / np.linalg.norm(M2 - M1)
-            # The fall's sides (the end caps, in a plane across the fall) would have one u for the whole
-            # face: smeared. There u is the distance out from the wall, so they keep the front's texel density.
-            cap = any(all(abs(np.dot(c - M, along)) < 1e-4 for c in co) for M in (M1, M2))
-            for li, vi, c in zip(poly.loop_indices, poly.vertices, co):
-                u, s, t, _ = flow[vi]
-                uv0.data[li].uv = (float(np.dot(c - M1, v)) if cap else u, s)
-                uv1.data[li].uv = (t, 1.0)
-            continue
-        if poly.normal.z < 0.9:
-            continue
-        z = me.vertices[poly.vertices[0]].co.z
-        for M1, M2, v, lo, hi in FALLS:                     # an approach strip
-            along = (M2 - M1) / np.linalg.norm(M2 - M1)
-            if abs(z - (H[hi] + deep)) < 1e-4 and \
-                    approach_face(bm.faces[poly.index], M1, along, float(np.linalg.norm(M2 - M1)), v):
-                for li, c in zip(poly.loop_indices, co):
-                    s = float(np.dot(c - M1, v))
-                    uv0.data[li].uv = (float(np.dot(c - M1, along)), s)
-                    uv1.data[li].uv = (approach_tau(s), 1.0)
-                break
-        else:
-            pool = pool_face(np.array(poly.center[:2]), z, deep)
-            if pool:                                        # a plunge pool
-                M1, along, length, v = pool
-                for li, c in zip(poly.loop_indices, co):
-                    uv0.data[li].uv = (float(np.dot(c - M1, along)), float(np.dot(c - M1, v)) - deep)
-                    uv1.data[li].uv = (length, 2.0)
-        c = np.array(poly.center[:2])                       # a river channel: its flow direction
-        for lab, outline, centre in RIVER_FLOW:
-            if abs(z - (H[lab] + deep)) < 1e-4 and inside_mask(np.array([c[0]]), np.array([c[1]]), edges_of([outline]))[0]:
-                k = min(range(len(centre) - 1), key=lambda k: seg_dist(centre[k], centre[k + 1], c, c))
-                d = np.array(centre[k + 1]) - centre[k]; d = d / np.linalg.norm(d)
-                for li in poly.loop_indices:
-                    uv2.data[li].uv = (float(d[0]), float(d[1]))
-                break
-    bm.free()
-    dist, n = water_distances(by, walls)
-    me["water_distances"] = dist.view(np.int32)
-    me["water_distances_info"] = [float(n), AREA, DIST_RANGE[0], DIST_RANGE[1]]
+    open_fall_feet(obj, deep)
     print(f"Water: {len(by)} bodies, {len(FALLS)} waterfalls, {len(obj.data.polygons)} triangles.")
     return obj
 

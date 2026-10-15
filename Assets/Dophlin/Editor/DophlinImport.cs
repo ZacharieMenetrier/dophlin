@@ -10,16 +10,12 @@ public static class DophlinImport
     const string Root = "Assets/Dophlin";
     const string AtlasPath = Root + "/Textures/tex_atlas.png";
     const string AtlasMatPath = Root + "/Materials/Atlas.mat";
-    const string WaterMatPath = Root + "/Materials/Water.mat";
     const string GrassMatPath = Root + "/Materials/Grass.mat";
     const string PlacementsPath = Root + "/Data/tree_placements.json";
 
     [System.Serializable] class Placement { public int tile; public string name; public string mesh; public float[] p; public float rz; }
     [System.Serializable] class Placements { public Placement[] items; }
     // The values Blender's AtlasMat uses (written by the export): vertical occlusion and height tint.
-    // The water distance maps (Blender's mesa_generator.py water_distances(), one per tile): texels per side, the
-    // tile's size (m) and the distances' range (m).
-    [System.Serializable] class WaterDistances { public int size; public float area, min, range; }
     [System.Serializable] class Shading { public float band = 8, aoHeight = 2.5f, aoMin = 0.55f, zLow, zHigh = 1, lowDark = 0.6f; }
 
     // Blender's "Export to Unity" writes this last, with the time: when it changes, rebuild and save.
@@ -52,7 +48,6 @@ public static class DophlinImport
         var atlas = GetOrCreateMaterial(AtlasMatPath, "Dophlin/Atlas", shading);
         atlas.SetTexture("_BaseMap", AssetDatabase.LoadAssetAtPath<Texture2D>(AtlasPath));
         atlas.SetFloat("_Band", shading.band);
-        var water = GetOrCreateMaterial(WaterMatPath, "Dophlin/Water", shading);
         var grass = AssetDatabase.LoadAssetAtPath<Material>(GrassMatPath);
         if (!grass)
         {
@@ -65,8 +60,7 @@ public static class DophlinImport
         grass.EnableKeyword("DOPHLIN_FLAT");                                      // no N·L shading or self-shadow
         EditorUtility.SetDirty(grass);
         foreach (var guid in AssetDatabase.FindAssets("t:Model", new[] { Root + "/Models" }))
-            RemapMaterials(AssetDatabase.GUIDToAssetPath(guid), atlas, water, grass);
-        var tileWater = WaterTileMaterials(water);
+            RemapMaterials(AssetDatabase.GUIDToAssetPath(guid), atlas, grass);
 
         var old = GameObject.Find("World");
         if (old) Object.DestroyImmediate(old);
@@ -77,9 +71,6 @@ public static class DophlinImport
             var tile = Instantiate($"{Root}/Models/Tile{t}.fbx", world.transform);
             tile.name = $"Tile {t}";
             AddColliders(tile, "Water", "Grass");
-            if (tileWater != null)
-                foreach (var r in tile.GetComponentsInChildren<MeshRenderer>())
-                    if (r.name.StartsWith("Water")) r.sharedMaterial = tileWater[t - 1];
             var trees = new GameObject($"Trees {t}").transform;
             trees.SetParent(tile.transform, false);
             tiles[t] = trees;
@@ -98,49 +89,6 @@ public static class DophlinImport
         }
         UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(world.scene);
         Debug.Log($"Dophlin: built World with 4 tiles and {items.Length} trees");
-    }
-
-    // Each tile's water: a variant of Water.mat (so it follows every change made to it) with the tile's distance map.
-    // The map's size and range go on Water.mat. Null if the export wrote no maps.
-    static Material[] WaterTileMaterials(Material water)
-    {
-        var infoPath = Root + "/Data/water_distances.json";
-        if (!File.Exists(infoPath)) return null;
-        var info = JsonUtility.FromJson<WaterDistances>(File.ReadAllText(infoPath));
-        water.SetFloat("_DistanceArea", info.area);
-        water.SetFloat("_DistanceMin", info.min);
-        water.SetFloat("_DistanceRange", info.range);
-        var mats = new Material[4];
-        for (int t = 1; t <= 4; t++)
-        {
-            var texPath = $"{Root}/Textures/WaterDistances{t}.asset";
-            var tex = AssetDatabase.LoadAssetAtPath<Texture2D>(texPath);
-            if (!tex || tex.width != info.size || tex.format != TextureFormat.RG32)
-            {
-                if (tex) AssetDatabase.DeleteAsset(texPath);
-                tex = new Texture2D(info.size, info.size, TextureFormat.RG32, false, true);
-                AssetDatabase.CreateAsset(tex, texPath);
-            }
-            tex.wrapMode = TextureWrapMode.Clamp;
-            tex.filterMode = FilterMode.Bilinear;
-            tex.LoadRawTextureData(File.ReadAllBytes($"{Root}/Data/WaterDistances{t}.bytes"));
-            tex.Apply(false, false);
-            EditorUtility.SetDirty(tex);
-
-            var matPath = $"{Root}/Materials/Water Tile {t}.mat";
-            var mat = AssetDatabase.LoadAssetAtPath<Material>(matPath);
-            if (!mat)
-            {
-                mat = new Material(water);
-                AssetDatabase.CreateAsset(mat, matPath);
-            }
-            mat.parent = water;
-            mat.SetTexture("_DistanceMap", tex);
-            EditorUtility.SetDirty(mat);
-            mats[t - 1] = mat;
-        }
-        AssetDatabase.SaveAssets();
-        return mats;
     }
 
     // Static mesh colliders for the player on every mesh below root, except those whose name starts with one of skip.
@@ -188,8 +136,8 @@ public static class DophlinImport
         return mat;
     }
 
-    // Blender material "W" is the water, "Grass" the grass; everything else (AtlasMat) gets the atlas.
-    static void RemapMaterials(string path, Material atlas, Material water, Material grass)
+    // Blender material "Grass" is the grass; everything else (AtlasMat) gets the atlas.
+    static void RemapMaterials(string path, Material atlas, Material grass)
     {
         var mi = (ModelImporter)AssetImporter.GetAtPath(path);
         bool changed = mi.materialImportMode != ModelImporterMaterialImportMode.ImportStandard;
@@ -198,7 +146,7 @@ public static class DophlinImport
         foreach (var src in AssetDatabase.LoadAllAssetsAtPath(path))
         {
             if (src is not Material m) continue;
-            var target = m.name == "W" || m.name == "Water" ? water : m.name == "Grass" ? grass : atlas;
+            var target = m.name == "Grass" ? grass : atlas;
             var id = new AssetImporter.SourceAssetIdentifier(m);
             if (existing.TryGetValue(id, out var cur) && cur == target) continue;
             mi.AddRemap(id, target);

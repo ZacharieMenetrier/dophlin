@@ -208,18 +208,4 @@ unlit = node('ShaderNodeEmission'); L.new(shade.outputs[2], unlit.inputs[0])   #
 outn = node('ShaderNodeOutputMaterial'); L.new(unlit.outputs[0], outn.inputs[0])
 for me in [o.data for o in map(bpy.data.objects.get, ('Mesas', 'Bridges')) if o] + list(tree_meshes):
     me.materials.clear(); me.materials.append(m)
-w = bpy.data.objects.get('Water')
-if w:
-    wm = bpy.data.materials.get('W') or bpy.data.materials.new('W'); wm.diffuse_color = (0.2, 0.45, 0.8, 1); wm.use_nodes = True
-    wn_, wl = wm.node_tree.nodes, wm.node_tree.links
-    wn_.clear()                                                     # unlit too
-    we = wn_.new('ShaderNodeEmission'); we.inputs[0].default_value = (0.15, 0.35, 0.7, 1)
-    wg = wn_.new('ShaderNodeNewGeometry'); wz = wn_.new('ShaderNodeSeparateXYZ'); wl.new(wg.outputs['Position'], wz.inputs[0])
-    wt = wn_.new('ShaderNodeMapRange'); wt.clamp = True               # the same height tint
-    wl.new(wz.outputs[2], wt.inputs['Value'])
-    wt.inputs['From Min'].default_value, wt.inputs['From Max'].default_value = z_low, max(z_high, z_low + 1e-3)
-    wt.inputs['To Min'].default_value, wt.inputs['To Max'].default_value = LOW_DARK, 1.0
-    wl.new(wt.outputs['Result'], we.inputs['Strength'])
-    wl.new(we.outputs[0], wn_.new('ShaderNodeOutputMaterial').inputs[0])
-    w.data.materials.clear(); w.data.materials.append(wm)
 

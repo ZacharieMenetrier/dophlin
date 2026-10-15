@@ -101,7 +101,6 @@ def export_all():
         grass = [o for o in bpy.data.collections[f"Tile {t}"].objects if o.name.startswith("Grass")]
         export_fbx([bpy.data.objects[f"{n} {t}"] for n in ("Mesas", "Bridges", "Water")] + grass + bushes, f"{A}/Models/Tile{t}.fbx")
     export_fbx([bpy.data.objects["Rim Waterfall"]], f"{A}/Models/RimWaterfall.fbx")
-    export_water_distances()
 
     # trees: each design once, at the origin, + where its copies go
     trees = [o for t in range(1, TILES + 1) for o in bpy.data.collections[f"Trees {t}"].objects
@@ -122,18 +121,6 @@ def export_all():
     # written last, always different: Unity rebuilds the World when it sees this file change
     open(f"{A}/Data/last_export.txt", "w").write(time.strftime("%Y-%m-%d %H:%M:%S"))
     return len({p["mesh"] for p in place}), len(place)
-
-
-def export_water_distances():
-    """Each tile's water distance map (mesa_generator.py water_distances(): R16G16, rows along
-    Blender +y) as raw bytes; its size and range in water_distances.json. Unity makes the textures."""
-    info = None
-    for t in range(1, TILES + 1):
-        me = bpy.data.objects[f"Water {t}"].data
-        np.array(me["water_distances"], dtype=np.int32).astype("<i4").tofile(f"{A}/Data/WaterDistances{t}.bytes")
-        info = list(me["water_distances_info"])
-    n, area, lo, hi = info
-    json.dump({"size": int(n), "area": area, "min": lo, "range": hi - lo}, open(f"{A}/Data/water_distances.json", "w"))
 
 
 def poke_unity():

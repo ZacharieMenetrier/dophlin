@@ -4,8 +4,7 @@
 #   ("Mesas 1", "Water 1", ...) and go in its own collection ("Tile 1", trees in "Trees 1").
 #   All around the grid, the outer lakes spill over the edge: one waterfall per side
 #   ("Rim Waterfall"), like the others (as thick as the water, curling over the lip in 6
-#   vertices), plunging down the whole cube; mitred at the corners (one closed ring). Its UV
-#   map "Flow" is like the other waterfalls': meters, U around the grid, V down the water's way.
+#   vertices), plunging down the whole cube; mitred at the corners (one closed ring).
 #   Running it again replaces the tiles.
 # Usage: Run Script in Blender (the other scripts must be in FOLDER).
 
@@ -77,31 +76,17 @@ def rim_waterfall(size):
     verts, faces, m = [], [], len(prof)
     for (cx, cy), (dx, dy) in corners:           # the profile at each corner: s out along both sides
         verts += [(cx + dx * s_, cy + dy * s_, z) for s_, z in prof]
-    down = [0.0] * m                             # V: along the water's way from the top
-    for i in range(m - 2, 0, -1):
-        down[i] = down[i + 1] + math.dist(prof[i], prof[i + 1])
-    down[0] = down[1]
-    flow = []                                    # U: around the grid along the cube's side
     for c in range(4):                           # a band of quads between each two corners
         a_, b_ = c * m, (c + 1) % 4 * m
-        u0 = sum(math.dist(corners[k][0], corners[(k + 1) % 4][0]) for k in range(c))
-        u1 = u0 + math.dist(corners[c][0], corners[(c + 1) % 4][0])
         for i in range(m):
             j = (i + 1) % m
             faces.append((a_ + i, b_ + i, b_ + j, a_ + j))
-            flow.append([(u0, down[i]), (u1, down[i]), (u1, down[j]), (u0, down[j])])
     me = bpy.data.meshes.new("Rim Waterfall")
     me.from_pydata(verts, [], faces)
-    uv = me.uv_layers.new(name="Flow")
-    for poly, corners_uv in zip(me.polygons, flow):
-        for li, co in zip(poly.loop_indices, corners_uv):
-            uv.data[li].uv = co
     bm = bmesh.new(); bm.from_mesh(me)
     bmesh.ops.triangulate(bm, faces=bm.faces)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(me); bm.free()
-    if bpy.data.materials.get("W"):
-        me.materials.append(bpy.data.materials["W"])
     o = bpy.data.objects.new("Rim Waterfall", me)
     bpy.context.scene.collection.objects.link(o)
     return o
