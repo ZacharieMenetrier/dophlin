@@ -112,7 +112,7 @@ public class SunShadowCache
         for (int k = 0; k < levelCount; k++)
         {
             var level = levels[k];
-            float extent = r.nearExtent * Mathf.Pow(r.ratio, k);
+            float extent = Extent(r, k);
             if (!level.valid || level.extent != extent || level.casters != r.casters.version)
             {
                 toRender.Add(k);
@@ -126,12 +126,17 @@ public class SunShadowCache
         if (stalest >= 0) toRender.Add(stalest);
     }
 
+    static float Extent(in Request r, int k) => r.nearExtent * Mathf.Pow(r.ratio, k);
+
+    static Vector3 Corner(in Bounds b, int i) =>
+        new Vector3((i & 1) == 0 ? b.min.x : b.max.x, (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z);
+
     // Receiver box of level k: a cube around the camera, clipped horizontally to the world plus the length of the
     // longest shadow, above to the highest caster (nothing higher can be shadowed), below to a little under the
     // world. Coarse levels then stop wasting texels on the void.
     static Bounds Box(in Request r, int k, Vector3 center)
     {
-        float half = 0.5f * r.nearExtent * Mathf.Pow(r.ratio, k);
+        float half = 0.5f * Extent(r, k);
         var b = r.casters.bounds;
         float margin = Mathf.Min(b.size.y / Mathf.Max(-r.sunForward.y, 0.1f), half);
         float xMin = Mathf.Max(center.x - half, b.min.x - margin), xMax = Mathf.Min(center.x + half, b.max.x + margin);
@@ -158,7 +163,7 @@ public class SunShadowCache
         float zMax = float.MinValue;
         for (int i = 0; i < 8; i++)
         {
-            var p = new Vector3((i & 1) == 0 ? box.min.x : box.max.x, (i & 2) == 0 ? box.min.y : box.max.y, (i & 4) == 0 ? box.min.z : box.max.z);
+            var p = Corner(box, i);
             var l = new Vector2(Vector3.Dot(right, p), Vector3.Dot(up, p));
             min = Vector2.Min(min, l); max = Vector2.Max(max, l);
             zMax = Mathf.Max(zMax, Vector3.Dot(f, p));
@@ -170,12 +175,7 @@ public class SunShadowCache
 
         // Near plane: everything between the sun and the receivers can cast, so take the casters' highest point.
         float zMin = float.MaxValue;
-        var b = r.casters.bounds;
-        for (int i = 0; i < 8; i++)
-        {
-            var p = new Vector3((i & 1) == 0 ? b.min.x : b.max.x, (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z);
-            zMin = Mathf.Min(zMin, Vector3.Dot(f, p));
-        }
+        for (int i = 0; i < 8; i++) zMin = Mathf.Min(zMin, Vector3.Dot(f, Corner(r.casters.bounds, i)));
         zMin = Mathf.Min(zMin, zMax - 1) - 1;
         float depthRange = zMax - zMin;
 
@@ -201,7 +201,7 @@ public class SunShadowCache
         level.sun = f;
         level.center = r.cameraPosition;
         level.box = box;
-        level.extent = r.nearExtent * Mathf.Pow(r.ratio, k);
+        level.extent = Extent(r, k);
         level.casters = r.casters.version;
     }
 
@@ -217,7 +217,7 @@ public class SunShadowCache
             int n = 0;
             foreach (var r in group.renderers)
             {
-                if (!r || !r.enabled || !r.gameObject.activeInHierarchy || !InFootprint(toMap, r.bounds)) continue;
+                if (!Draws(r, toMap)) continue;
                 instances[n++] = r.localToWorldMatrix;
                 if (n == instances.Length) { cmd.DrawMeshInstanced(group.mesh, group.submesh, material, 0, instances, n); n = 0; }
             }
@@ -225,7 +225,7 @@ public class SunShadowCache
         }
         foreach (var r in casters.others)
         {
-            if (!r || !r.enabled || !r.gameObject.activeInHierarchy || !InFootprint(toMap, r.bounds)) continue;
+            if (!Draws(r, toMap)) continue;
             // One draw per material slot: also right for statically batched renderers.
             var materials = r.sharedMaterials;
             for (int s = 0; s < materials.Length; s++)
@@ -234,6 +234,8 @@ public class SunShadowCache
         level.valid = true;
         levelParams[k].z = 1;
     }
+
+    static bool Draws(Renderer r, in Matrix4x4 toMap) => r && r.enabled && r.gameObject.activeInHierarchy && InFootprint(toMap, r.bounds);
 
     // Whether bounds can project into a level's map (normalised map units), as a bounding sphere.
     static bool InFootprint(in Matrix4x4 toMap, in Bounds b)
@@ -262,7 +264,7 @@ public class SunShadowCache
 
     public void Release()
     {
-        if (depth) { depth.Release(); Object.DestroyImmediate(depth); }
+        RenderUtil.Free(depth);
         depth = null;
         for (int k = 0; k < MaxLevels; k++) { levels[k].valid = false; levelParams[k] = Vector4.zero; }
     }

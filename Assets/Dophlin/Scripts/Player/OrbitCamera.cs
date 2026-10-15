@@ -34,52 +34,43 @@ public sealed class OrbitCamera : MonoBehaviour
 
     void Start()
     {
-        if (target != null) yaw = target.eulerAngles.y;
+        yaw = target.eulerAngles.y;
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
     }
 
-    void OnEnable() { if (look != null) look.action.Enable(); }
+    void OnEnable() => look.action.Enable();
 
     void LateUpdate()
     {
-        if (target == null) return;
-
-        if (look != null)
+        Vector2 delta = look.action.ReadValue<Vector2>();
+        // Mouse deltas are already per frame; stick values are rates.
+        if (look.action.activeControl?.device is Pointer)
         {
-            Vector2 delta = look.action.ReadValue<Vector2>();
-            // Mouse deltas are already per frame; stick values are rates.
-            if (look.action.activeControl?.device is Pointer)
-            {
-                yaw += delta.x * sensitivity;
-                pitch -= delta.y * sensitivity;
-            }
-            else
-            {
-                // Curve the deflection's magnitude, keeping its direction, so diagonals stay smooth.
-                float m = Mathf.Clamp01(delta.magnitude);
-                if (m > 0f) delta *= Mathf.Pow(m, stickExponent) / m;
-                yaw += delta.x * stickSpeed * Time.deltaTime;
-                pitch -= delta.y * stickPitchSpeed * Time.deltaTime;
-            }
-            pitch = Mathf.Clamp(pitch, minPitch, maxPitch);
+            yaw += delta.x * sensitivity;
+            pitch -= delta.y * sensitivity;
         }
+        else
+        {
+            // Curve the deflection's magnitude, keeping its direction, so diagonals stay smooth.
+            float m = Mathf.Clamp01(delta.magnitude);
+            if (m > 0f) delta *= Mathf.Pow(m, stickExponent) / m;
+            yaw += delta.x * stickSpeed * Time.deltaTime;
+            pitch -= delta.y * stickPitchSpeed * Time.deltaTime;
+        }
+        pitch = Mathf.Clamp(pitch, minPitch, maxPitch);
 
         Quaternion rotation = Quaternion.Euler(pitch, yaw, 0f);
         Vector3 pivot = target.position + Vector3.up * pivotHeight;
-        Vector3 shoulder = pivot + rotation * Vector3.right * shoulderOffset;
-        Vector3 desired = shoulder - rotation * Vector3.forward * distance;
+        Vector3 shoulder = Unobstructed(pivot, pivot + rotation * Vector3.right * shoulderOffset);
+        transform.SetPositionAndRotation(Unobstructed(shoulder, shoulder - rotation * Vector3.forward * distance), rotation);
+    }
 
-        // Keep the shoulder itself out of walls, then the camera.
-        Vector3 toShoulder = shoulder - pivot;
-        if (Physics.SphereCast(pivot, collisionRadius, toShoulder.normalized, out RaycastHit hit, toShoulder.magnitude,
-                               collisionMask, QueryTriggerInteraction.Ignore))
-            shoulder = pivot + toShoulder.normalized * hit.distance;
-        Vector3 back = desired - shoulder;
-        if (Physics.SphereCast(shoulder, collisionRadius, back.normalized, out hit, back.magnitude,
-                               collisionMask, QueryTriggerInteraction.Ignore))
-            desired = shoulder + back.normalized * hit.distance;
-
-        transform.SetPositionAndRotation(desired, rotation);
+    // The point on the way from `from` to `to` where geometry stops the camera sphere.
+    Vector3 Unobstructed(Vector3 from, Vector3 to)
+    {
+        Vector3 ray = to - from;
+        return Physics.SphereCast(from, collisionRadius, ray.normalized, out RaycastHit hit, ray.magnitude, collisionMask, QueryTriggerInteraction.Ignore)
+            ? from + ray.normalized * hit.distance : to;
     }
 }

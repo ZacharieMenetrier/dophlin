@@ -60,11 +60,8 @@ half3 TexelLighting(float3 snappedWS, half3 normalWS, half blob = 0)
     half ndotl = saturate(dot(normalWS, sun.direction));
     half shadow = sun.shadowAttenuation;
     if (ndotl > 0) shadow *= DophlinSurfaceShadow(snappedWS, normalWS);
-    half3 sunColor = sun.color;
-    half3 ambient;
-    if (SkyActive()) { sunColor *= _SkySunTint.rgb; ambient = SkyAmbient(normalWS); }
-    else ambient = SampleSH(normalWS);
-    return sunColor * ndotl * shadow * sun.distanceAttenuation * (1 - blob) + ambient * (1 - blob * DOPHLIN_BLOB_AMBIENT);
+    half3 ambient = SkyActive() ? SkyAmbient(normalWS) : SampleSH(normalWS);
+    return SkyDimSun(sun.color) * ndotl * shadow * sun.distanceAttenuation * (1 - blob) + ambient * (1 - blob * DOPHLIN_BLOB_AMBIENT);
 }
 
 // Flat lighting for low-poly characters (DOPHLIN_FLAT on Dophlin/Lit): no N·L and no self-shadow, only the shadows
@@ -74,18 +71,15 @@ half3 FlatLighting(float3 positionWS)
 {
     Light sun = GetMainLight();
     half shadow = DophlinSurfaceShadow(positionWS, sun.direction);
-    half3 sunColor = sun.color;
-    half3 ambient;
-    if (SkyActive()) { sunColor *= _SkySunTint.rgb; ambient = SkyAverageRadiance(); }
-    else ambient = SampleSH(half3(0, 0, 0));
-    return sunColor * shadow + ambient;
+    half3 ambient = SkyActive() ? SkyAverageRadiance() : SampleSH(half3(0, 0, 0));
+    return SkyDimSun(sun.color) * shadow + ambient;
 }
 
 // Unlit mode (DOPHLIN_UNLIT, DophlinLightingFeature): albedo under the sun's colour dimmed by the atmosphere, with no
 // N·L, shadow or ambient, so it still follows the time of day. Raw albedo without the physical sky.
 half3 UnlitLight()
 {
-    return SkyActive() ? _MainLightColor.rgb * _SkySunTint.rgb : 1;
+    return SkyActive() ? SkyDimSun(_MainLightColor.rgb) : 1;
 }
 
 #endif

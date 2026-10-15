@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
@@ -17,7 +16,7 @@ public class PhysicalSkyFeature : ScriptableRendererFeature
 
     Material lutMaterial;
     SkyPass pass;
-    readonly Dictionary<Camera, CameraState> states = new Dictionary<Camera, CameraState>();
+    readonly CameraStates<CameraState> states = new CameraStates<CameraState>();
     static RenderTexture transmittance, multiScatter;
     static Atmosphere builtAtmosphere;
     static bool atmosphereBuilt;
@@ -36,7 +35,7 @@ public class PhysicalSkyFeature : ScriptableRendererFeature
         public bool Equals(Atmosphere o) => ground == o.ground && top == o.top && rayleigh == o.rayleigh && mie == o.mie && ozone == o.ozone && albedo == o.albedo;
     }
 
-    class CameraState
+    class CameraState : ICameraState
     {
         public RenderTexture skyView, aerial, ambient;
         public Vector3 sun;
@@ -45,7 +44,7 @@ public class PhysicalSkyFeature : ScriptableRendererFeature
         public bool valid;
         public void Release()
         {
-            foreach (var rt in new[] { skyView, aerial, ambient }) if (rt) { rt.Release(); Object.DestroyImmediate(rt); }
+            foreach (var rt in new[] { skyView, aerial, ambient }) RenderUtil.Free(rt);
             skyView = aerial = ambient = null;
             valid = false;
         }
@@ -60,7 +59,7 @@ public class PhysicalSkyFeature : ScriptableRendererFeature
     {
         var type = renderingData.cameraData.cameraType;
         var sky = VolumeManager.instance.stack.GetComponent<PhysicalSky>();
-        bool on = lutShader && sky != null && sky.IsActive() && RenderSettings.sun && (type == CameraType.Game || type == CameraType.SceneView);
+        bool on = lutShader && sky.IsActive() && RenderSettings.sun && (type == CameraType.Game || type == CameraType.SceneView);
         if (!on)
         {
             Shader.SetGlobalVector(IDs.sunTint, Vector4.zero);
@@ -72,21 +71,13 @@ public class PhysicalSkyFeature : ScriptableRendererFeature
 
     protected override void Dispose(bool disposing)
     {
-        foreach (var s in states.Values) s.Release();
         states.Clear();
-        foreach (var rt in new[] { transmittance, multiScatter }) if (rt) { rt.Release(); Object.DestroyImmediate(rt); }
+        RenderUtil.Free(transmittance);
+        RenderUtil.Free(multiScatter);
         transmittance = multiScatter = null;
         atmosphereBuilt = false;
         CoreUtils.Destroy(lutMaterial);
         Shader.SetGlobalVector(IDs.sunTint, Vector4.zero);
-    }
-
-    static RenderTexture Create2D(string name, int width, int height, GraphicsFormat format)
-    {
-        var rt = new RenderTexture(new RenderTextureDescriptor(width, height, format, GraphicsFormat.None))
-            { name = name, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-        rt.Create();
-        return rt;
     }
 
     // Sun transmittance from the camera to space, on the CPU (same medium as PhysicalSky.hlsl): it tints the
@@ -150,13 +141,7 @@ public class PhysicalSkyFeature : ScriptableRendererFeature
                 ozone = new Vector4(EarthOzone.x, EarthOzone.y, EarthOzone.z, 0) * sky.ozone.value + new Vector4(0, 0, 0, 25),
                 albedo = new Vector4(sky.groundAlbedo.value.r, sky.groundAlbedo.value.g, sky.groundAlbedo.value.b, 15),
             };
-            if (!feature.states.TryGetValue(camera, out var state))
-            {
-                var dead = new List<Camera>();
-                foreach (var c in feature.states.Keys) if (!c) dead.Add(c);
-                foreach (var c in dead) { feature.states[c].Release(); feature.states.Remove(c); }
-                feature.states[camera] = state = new CameraState();
-            }
+            var state = feature.states.Get(camera);
 
             float radius = ground + sky.worldAltitude.value + camera.transform.position.y * 0.001f;
             var sunDir = -sun.transform.forward;
@@ -209,8 +194,8 @@ public class PhysicalSkyFeature : ScriptableRendererFeature
 
             if (d.buildAtmosphere)
             {
-                if (!transmittance) transmittance = Create2D("SkyTransmittance", 256, 64, GraphicsFormat.R16G16B16A16_SFloat);
-                if (!multiScatter) multiScatter = Create2D("SkyMultiScatter", 32, 32, GraphicsFormat.R16G16B16A16_SFloat);
+                if (!transmittance) transmittance = RenderUtil.Create("SkyTransmittance", 256, 64, GraphicsFormat.R16G16B16A16_SFloat);
+                if (!multiScatter) multiScatter = RenderUtil.Create("SkyMultiScatter", 32, 32, GraphicsFormat.R16G16B16A16_SFloat);
                 Draw(cmd, transmittance, d.material, TransmittancePass);
                 cmd.SetGlobalTexture(IDs.transmittance, transmittance);
                 Draw(cmd, multiScatter, d.material, MultiScatterPass);
@@ -221,9 +206,9 @@ public class PhysicalSkyFeature : ScriptableRendererFeature
             var s = d.state;
             if (d.buildView)
             {
-                if (!s.skyView) s.skyView = Create2D("SkyView", 192, 108, GraphicsFormat.R16G16B16A16_SFloat);
-                if (!s.ambient) s.ambient = Create2D("SkyAmbient", 3, 1, GraphicsFormat.R32G32B32A32_SFloat);
-                if (!s.aerial) s.aerial = Create2D("SkyAerial", 32 * 32, 32, GraphicsFormat.R16G16B16A16_SFloat);
+                if (!s.skyView) s.skyView = RenderUtil.Create("SkyView", 192, 108, GraphicsFormat.R16G16B16A16_SFloat);
+                if (!s.ambient) s.ambient = RenderUtil.Create("SkyAmbient", 3, 1, GraphicsFormat.R32G32B32A32_SFloat);
+                if (!s.aerial) s.aerial = RenderUtil.Create("SkyAerial", 32 * 32, 32, GraphicsFormat.R16G16B16A16_SFloat);
                 Draw(cmd, s.skyView, d.material, SkyViewPass);
                 Draw(cmd, s.aerial, d.material, AerialPass);
                 cmd.SetGlobalTexture(IDs.skyView, s.skyView);

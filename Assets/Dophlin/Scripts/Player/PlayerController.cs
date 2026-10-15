@@ -52,7 +52,7 @@ public sealed class PlayerController : MonoBehaviour
     public Vector3 GroundNormal { get; private set; } = Vector3.up;
     public bool IsJumping { get; private set; }
     // Live input state (read from the action, not the physics step), independent of the actual velocity.
-    public bool HasMoveInput => move != null && move.action.ReadValue<Vector2>().sqrMagnitude > 1e-4f;
+    public bool HasMoveInput => move.action.ReadValue<Vector2>().sqrMagnitude > 1e-4f;
 
     Rigidbody body;
     CapsuleCollider capsule;
@@ -71,19 +71,19 @@ public sealed class PlayerController : MonoBehaviour
         body.inertiaTensor = Vector3.one * body.mass * 0.1f;
         body.inertiaTensorRotation = Quaternion.identity;
         targetRotation = Quaternion.Euler(0f, transform.eulerAngles.y, 0f);
-        if (cameraTransform == null && Camera.main != null) cameraTransform = Camera.main.transform;
+        if (!cameraTransform) cameraTransform = Camera.main.transform;
     }
 
     void OnEnable()
     {
-        if (move != null) move.action.Enable();
-        if (jump != null) jump.action.Enable();
+        move.action.Enable();
+        jump.action.Enable();
     }
 
     // Presses are caught per frame and consumed by the physics step (buffered by jumpBuffer).
     void Update()
     {
-        if (jump != null && jump.action.WasPressedThisFrame()) jumpPressedTime = Time.time;
+        if (jump.action.WasPressedThisFrame()) jumpPressedTime = Time.time;
     }
 
     void FixedUpdate()
@@ -122,7 +122,7 @@ public sealed class PlayerController : MonoBehaviour
             // gravity compensation so the rest height is exactly the ride height. Solved implicitly (on the
             // state at the end of the step): an explicit spring blows up once 2*damping*w*dt > 2, i.e. with a
             // stiff spring or a hard landing, and catapults the player. This one is stable at any setting.
-            float w = 2f * Mathf.PI * hoverFrequency;
+            float w = Omega(hoverFrequency);
             float k = w * w, c = 2f * hoverDamping * w;
             float x = height - rideHeight;
             float springAccel = (-k * (x + relVel * dt) - c * relVel) / (1f + c * dt + k * dt * dt);
@@ -154,9 +154,8 @@ public sealed class PlayerController : MonoBehaviour
         }
 
         // --- Movement -------------------------------------------------------------------------------------
-        Vector2 input = move != null ? Vector2.ClampMagnitude(move.action.ReadValue<Vector2>(), 1f) : Vector2.zero;
-        Vector3 forward = cameraTransform != null ? cameraTransform.forward : transform.forward;
-        forward = Vector3.ProjectOnPlane(forward, up).normalized;
+        Vector2 input = Vector2.ClampMagnitude(move.action.ReadValue<Vector2>(), 1f);
+        Vector3 forward = Vector3.ProjectOnPlane(cameraTransform.forward, up).normalized;
         Vector3 right = Vector3.Cross(up, forward);
         Vector3 wish = forward * input.y + right * input.x;
 
@@ -177,24 +176,17 @@ public sealed class PlayerController : MonoBehaviour
         Quaternion delta = targetRotation * Quaternion.Inverse(body.rotation);
         if (delta.w < 0f) { delta.x = -delta.x; delta.y = -delta.y; delta.z = -delta.z; delta.w = -delta.w; }
         delta.ToAngleAxis(out float angleDeg, out Vector3 axis);
-        if (float.IsFinite(axis.x) && angleDeg > 1e-3f)
-        {
-            float tw = 2f * Mathf.PI * turnFrequency;
-            Vector3 angularAccel = tw * tw * (angleDeg * Mathf.Deg2Rad) * axis.normalized
-                                   - 2f * turnDamping * tw * body.angularVelocity;
-            body.AddTorque(angularAccel, ForceMode.Acceleration);
-        }
-        else
-        {
-            float tw = 2f * Mathf.PI * turnFrequency;
-            body.AddTorque(-2f * turnDamping * tw * body.angularVelocity, ForceMode.Acceleration);
-        }
+        float tw = Omega(turnFrequency);
+        Vector3 angularAccel = -2f * turnDamping * tw * body.angularVelocity;
+        if (float.IsFinite(axis.x) && angleDeg > 1e-3f) angularAccel += tw * tw * (angleDeg * Mathf.Deg2Rad) * axis.normalized;
+        body.AddTorque(angularAccel, ForceMode.Acceleration);
     }
+
+    static float Omega(float hertz) => 2f * Mathf.PI * hertz;
 
     void OnDrawGizmosSelected()
     {
         var c = GetComponent<CapsuleCollider>();
-        if (c == null) return;
         Vector3 origin = transform.TransformPoint(c.center);
         float rideHeight = Mathf.Max(c.height * 0.5f, c.radius) * transform.lossyScale.y + hoverHeight;
         Gizmos.color = Color.green;

@@ -1,7 +1,7 @@
 """Run in Blender (Scripting tab) AFTER mesa_generator.py: applies the debug atlas to Mesas and Bridges.
 View it in Material Preview or Rendered shading."""
 
-import bpy, bmesh, sys, numpy as np
+import bpy, bmesh, numpy as np
 from collections import defaultdict
 from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
@@ -169,8 +169,7 @@ rot = math('FLOOR', math('MULTIPLY', sc.outputs[1], 4))
 isw = math('GREATER_THAN', att.outputs['Fac'], 0.5)
 def sel(a, b, t):          # t ? b : a
     return math('ADD', a, math('MULTIPLY', math('SUBTRACT', b, a), t))
-def eq(x, k): return math('COMPARE', x, k) if False else _cmp(x, k)
-def _cmp(x, k):
+def eq(x, k):
     n = node('ShaderNodeMath', operation='COMPARE'); L.new(x, n.inputs[0]); n.inputs[1].default_value = k; n.inputs[2].default_value = 0.1
     return n.outputs[0]
 iu, iv = math('SUBTRACT', 1, fu), math('SUBTRACT', 1, fv)

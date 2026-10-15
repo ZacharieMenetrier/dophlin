@@ -65,7 +65,7 @@ Shader "Dophlin/SixWayCloud"
                 float3 pos = max(s, 0), neg = max(-s, 0);
                 float lit = a.r * pos.x + a.g * neg.x + a.b * pos.y + b.r * neg.y + b.g * pos.z + b.b * neg.z;
 
-                float3 sunLight = SkyActive() ? _SkySunColor.rgb / SKY_PI * _SkySunTint.rgb : _MainLightColor.rgb;
+                float3 sunLight = SkyActive() ? SkySunLight() : _MainLightColor.rgb;
                 float3 ambient = SkyActive() ? SkyAmbient(float3(0, 1, 0)) : _GlossyEnvironmentColor.rgb;
                 float3 color = (sunLight * lit + ambient * alpha) * _Brightness;      // premultiplied
 

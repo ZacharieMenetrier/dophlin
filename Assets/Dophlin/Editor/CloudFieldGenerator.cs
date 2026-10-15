@@ -148,15 +148,12 @@ public static class CloudFieldGenerator
         var parent = new GameObject("Clouds");
         var quad = Resources.GetBuiltinResource<Mesh>("Quad.fbx");
         var rng = new System.Random(3);
-        float radius = Mathf.Max(bounds.extents.x, bounds.extents.z);
-        for (int i = 0; i < 40; i++)
+        float R(float min, float max) => Mathf.Lerp(min, max, (float)rng.NextDouble());
+        void Card(string name, Vector3 position, float size)
         {
-            float angle = (float)rng.NextDouble() * Mathf.PI * 2;
-            float dist = radius + Mathf.Lerp(250, 1800, (float)rng.NextDouble());
-            float size = Mathf.Lerp(180, 480, (float)rng.NextDouble());
-            var card = new GameObject("Cloud " + i);
+            var card = new GameObject(name);
             card.transform.SetParent(parent.transform, false);
-            card.transform.position = new Vector3(bounds.center.x + Mathf.Cos(angle) * dist, Mathf.Lerp(0.1f, 0.35f, (float)rng.NextDouble()) * size, bounds.center.z + Mathf.Sin(angle) * dist);
+            card.transform.position = position;
             card.transform.localScale = Vector3.one * size;
             card.AddComponent<MeshFilter>().sharedMesh = quad;
             var mr = card.AddComponent<MeshRenderer>();
@@ -164,20 +161,17 @@ public static class CloudFieldGenerator
             mr.shadowCastingMode = ShadowCastingMode.Off;
             mr.receiveShadows = false;
         }
+        float radius = Mathf.Max(bounds.extents.x, bounds.extents.z);
+        for (int i = 0; i < 40; i++)
+        {
+            float angle = R(0, Mathf.PI * 2), dist = radius + R(250, 1800), size = R(180, 480);
+            Card("Cloud " + i, new Vector3(bounds.center.x + Mathf.Cos(angle) * dist, R(0.1f, 0.35f) * size, bounds.center.z + Mathf.Sin(angle) * dist), size);
+        }
         // A few higher ones floating over the island itself.
         for (int i = 0; i < 15; i++)
         {
-            float size = Mathf.Lerp(150, 350, (float)rng.NextDouble());
-            var card = new GameObject("Cloud high " + i);
-            card.transform.SetParent(parent.transform, false);
-            card.transform.position = new Vector3(Mathf.Lerp(bounds.min.x, bounds.max.x, (float)rng.NextDouble()), Mathf.Lerp(250, 500, (float)rng.NextDouble()),
-                Mathf.Lerp(bounds.min.z, bounds.max.z, (float)rng.NextDouble()));
-            card.transform.localScale = Vector3.one * size;
-            card.AddComponent<MeshFilter>().sharedMesh = quad;
-            var mr = card.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = mat;
-            mr.shadowCastingMode = ShadowCastingMode.Off;
-            mr.receiveShadows = false;
+            float size = R(150, 350);
+            Card("Cloud high " + i, new Vector3(R(bounds.min.x, bounds.max.x), R(250, 500), R(bounds.min.z, bounds.max.z)), size);
         }
         foreach (var mr in parent.GetComponentsInChildren<MeshRenderer>()) mr.localBounds = new Bounds(Vector3.zero, Vector3.one);     // cards face the camera
         UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(parent.scene);

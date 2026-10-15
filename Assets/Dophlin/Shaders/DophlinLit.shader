@@ -104,12 +104,10 @@ Shader "Dophlin/Lit"
             Cull [_Cull]
             ColorMask R
             HLSLPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
+            #pragma vertex DepthOnlyVert
+            #pragma fragment DepthOnlyFrag
             #pragma multi_compile_instancing
-            struct Attributes { float4 positionOS : POSITION; UNITY_VERTEX_INPUT_INSTANCE_ID };
-            float4 vert(Attributes i) : SV_POSITION { UNITY_SETUP_INSTANCE_ID(i); return TransformObjectToHClip(i.positionOS.xyz); }
-            half frag() : SV_Target { return 0; }
+            #include "DepthPasses.hlsl"
             ENDHLSL
         }
         Pass
@@ -118,20 +116,10 @@ Shader "Dophlin/Lit"
             Tags { "LightMode" = "DepthNormals" }
             Cull [_Cull]
             HLSLPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
+            #pragma vertex DepthNormalsVert
+            #pragma fragment DepthNormalsFrag
             #pragma multi_compile_instancing
-            struct Attributes { float4 positionOS : POSITION; float3 normalOS : NORMAL; UNITY_VERTEX_INPUT_INSTANCE_ID };
-            struct Varyings { float4 positionCS : SV_POSITION; float3 normalWS : TEXCOORD0; };
-            Varyings vert(Attributes i)
-            {
-                UNITY_SETUP_INSTANCE_ID(i);
-                Varyings o;
-                o.positionCS = TransformObjectToHClip(i.positionOS.xyz);
-                o.normalWS = TransformObjectToWorldNormal(i.normalOS);
-                return o;
-            }
-            half4 frag(Varyings i, FRONT_FACE_TYPE face : FRONT_FACE_SEMANTIC) : SV_Target { return half4(normalize(i.normalWS) * IS_FRONT_VFACE(face, 1, -1), 0); }
+            #include "DepthPasses.hlsl"
             ENDHLSL
         }
     }

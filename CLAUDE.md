@@ -15,33 +15,21 @@ Must still run on "any computer".
   `tree.py`, `texture_apply.py`; `dophlin_unity_export.py` is the "Export to Unity" add-on.
 - `Assets/Dophlin/` — all game content. `Scripts/Rendering` (URP renderer features, sun shadow
   cache, sky, fog), `Scripts/Player`, `Shaders` (hand-written HLSL), `Editor` (import + generators).
-- `Assets/Editor/PaletteRecolor.cs` — recolors the atlas with a palette from `Assets/LOSPEC`.
-- Third-party, don't edit: `Fantasy_Heroes_Free`, `Mixamo`, `LOSPEC`, `TutorialInfo`.
-- Design docs: `Plan visuel – jeu PS1 moderne (Unity URP).md` (rendering plan, French),
-  `water_plan.md` (water to-do list; tick items as they're done).
+- Third-party, don't edit: `Fantasy_Heroes_Free`, `Mixamo`, `LOSPEC`, `TutorialInfo`, etc.
 
 ## World pipeline
 
 - The world (terrain, water, grass, trees) is authored **only** in the Blender scripts. Change the
   generator, never the exported result. Characters, gameplay and everything else are built in Unity.
-- Export writes FBX, `tex_atlas.png`, `Data/*.json`, `Data/WaterDistances*.bytes` and finally
-  `Data/last_export.txt`; `DophlinImport.cs` sees that stamp, rebuilds the "World" object in the
-  open scene and saves it (also `Tools > Dophlin > Rebuild World`).
-- Generated, don't hand-edit (change their generator instead): `Models/*.fbx`, `Models/Trees/`,
-  `Data/*`, `Textures/WaterDistances*.asset`, `Materials/Water Tile *.mat`, `Materials/Grass.mat`,
-  `Textures/BlueNoise128.png`, `Textures/CloudSixWay*.png`, `Textures/tex_atlas.png` (copied from
-  `Blender/tex_atlas.png`), `*_recolored.png` (PaletteRecolor).
+- Generated, don't hand-edit (change their generator instead).
 - Data crossing Blender → Unity needs both sides changed together: the exporter writes it,
-  `DophlinImport.cs` reads it (e.g. the `Shading` and `WaterDistances` classes mirror the JSON).
+  `DophlinImport.cs` reads it.
 - Blender is Z-up, Unity Y-up; the FBX export bakes the axis conversion.
 
 ## Workflow
 
 - Claude edits code and scripts; the user presses "Export to Unity" in Blender and enters Play
-  mode. Don't run Blender scripts, the export, Play mode or scene-modifying Unity MCP actions unless
-  the user asks. Reading state through the Unity/Blender MCP tools (console, hierarchy, screenshots)
-  is fine.
-- Create, move or rename assets through Unity (or move the `.meta` with them) so GUIDs survive.
+  mode. 
 - For bigger rendering or shader work: research recent techniques first (SIGGRAPH, GDC, HPG,
   recent blog posts) and cite them; favour cheap, recent or forgotten techniques; present the
   approach and its trade-offs, then **wait for a go** before writing code.
@@ -53,4 +41,4 @@ Must still run on "any computer".
   per non-obvious function, like `DophlinImport.cs` and `TexelLighting.hlsl`.
 - Compact code: short one-liners are fine, no boilerplate, no defensive null checks or try/catch
   unless something can really fail.
-- Units are meters; texel sizes are in meters too (e.g. 0.125 m texels on water).
+- Units are meters; texel sizes are in meters too.

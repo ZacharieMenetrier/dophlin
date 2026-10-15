@@ -103,8 +103,7 @@ public static class DophlinImport
     {
         var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
         if (!asset) throw new FileNotFoundException("Missing model " + path);
-        var go = (GameObject)PrefabUtility.InstantiatePrefab(asset, parent);
-        return go;
+        return (GameObject)PrefabUtility.InstantiatePrefab(asset, parent);
     }
 
     // Pixel art atlas: point filtering (mips picked in the shader), no compression.

@@ -32,7 +32,7 @@ Shader "Dophlin/Sky"
                 float3 dir = normalize(i.dir);
                 if (!SkyActive()) return half4(0.4, 0.5, 0.65, 1);
                 float3 color = SkyRadiance(dir);
-                float3 sunLight = _SkySunColor.rgb / SKY_PI * _SkySunTint.rgb;     // URP light units
+                float3 sunLight = SkySunLight();
                 float c = dot(dir, _SkySunDir.xyz);
 
                 // Halo: a soft corona around the sun, on top of the physical glow.

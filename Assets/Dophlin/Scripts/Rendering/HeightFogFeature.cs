@@ -55,7 +55,7 @@ public class HeightFogFeature : ScriptableRendererFeature
     Material material, depthMaterial;
     SunShadowPass shadowPass;
     FogPass fogPass;
-    readonly Dictionary<Camera, CameraState> states = new Dictionary<Camera, CameraState>();
+    readonly CameraStates<CameraState> states = new CameraStates<CameraState>();
 
     static readonly SunShadowCache.Casters casters = new SunShadowCache.Casters();
     static bool castersDirty = true;
@@ -64,7 +64,7 @@ public class HeightFogFeature : ScriptableRendererFeature
     // Call when static geometry changes (the editor does it on hierarchy changes).
     public static void MarkCastersDirty() => castersDirty = true;
 
-    class CameraState
+    class CameraState : ICameraState
     {
         public readonly SunShadowCache shadow = new SunShadowCache();
         public readonly List<int> shadowLevels = new List<int>();
@@ -106,10 +106,10 @@ public class HeightFogFeature : ScriptableRendererFeature
         if (!material) material = CoreUtils.CreateEngineMaterial(shader);
         if (!depthMaterial) { depthMaterial = CoreUtils.CreateEngineMaterial(depthShader); depthMaterial.enableInstancing = true; }
 
-        var fog = VolumeManager.instance.stack.GetComponent<HeightFog>();
-        var sky = VolumeManager.instance.stack.GetComponent<PhysicalSky>();
-        bool fogOn = fog != null && fog.IsActive();
-        bool skyOn = sky != null && sky.IsActive();
+        var stack = VolumeManager.instance.stack;
+        var fog = stack.GetComponent<HeightFog>();
+        var sky = stack.GetComponent<PhysicalSky>();
+        bool fogOn = fog.IsActive(), skyOn = sky.IsActive();
         bool volumetric = fogOn && settings.quality == Quality.Volumetric;
         if (RenderSettings.sun && (volumetric || settings.surfaceShadows)) renderer.EnqueuePass(shadowPass);
         else Shader.SetGlobalVector(SunShadowCache.ShaderIDs.parameters, Vector4.zero);
@@ -122,24 +122,10 @@ public class HeightFogFeature : ScriptableRendererFeature
 
     protected override void Dispose(bool disposing)
     {
-        foreach (var s in states.Values) s.Release();
         states.Clear();
         CoreUtils.Destroy(material);
         CoreUtils.Destroy(depthMaterial);
         Shader.SetGlobalVector(SunShadowCache.ShaderIDs.parameters, Vector4.zero);
-    }
-
-    CameraState GetState(Camera camera)
-    {
-        if (!states.TryGetValue(camera, out var state))
-        {
-            // Forget cameras that were destroyed.
-            var dead = new List<Camera>();
-            foreach (var c in states.Keys) if (!c) dead.Add(c);
-            foreach (var c in dead) { states[c].Release(); states.Remove(c); }
-            states[camera] = state = new CameraState();
-        }
-        return state;
     }
 
     // Re-renders the levels of the sun shadow clipmap that need it and binds it for every later pass of this camera.
@@ -160,7 +146,7 @@ public class HeightFogFeature : ScriptableRendererFeature
         {
             var cameraData = frameData.Get<UniversalCameraData>();
             var s = feature.settings;
-            var state = feature.GetState(cameraData.camera);
+            var state = feature.states.Get(cameraData.camera);
             if (castersDirty || s.staticCasterLayers.value != gatheredLayers) { casters.Gather(s.staticCasterLayers); gatheredLayers = s.staticCasterLayers.value; castersDirty = false; }
 
             var request = new SunShadowCache.Request
@@ -222,7 +208,7 @@ public class HeightFogFeature : ScriptableRendererFeature
             var s = feature.settings;
             var fog = VolumeManager.instance.stack.GetComponent<HeightFog>();
             var camera = cameraData.camera;
-            var state = feature.GetState(camera);
+            var state = feature.states.Get(camera);
 
             var source = resources.activeColorTexture;
             var desc = renderGraph.GetTextureDesc(source);
@@ -232,9 +218,9 @@ public class HeightFogFeature : ScriptableRendererFeature
 
             if (s.quality == Quality.Analytic || !fog.IsActive())
             {
-                var analytic = FogUniforms.From(fog, RenderSettings.sun, camera.transform.position);
-                analytic.Apply(state.analyticProps);
-                analytic.ApplyGlobal();
+                FogUniforms.Update(fog, RenderSettings.sun, camera.transform.position);
+                FogUniforms.Apply(state.analyticProps);
+                FogUniforms.ApplyGlobal();
                 using (var builder = renderGraph.AddRasterRenderPass<PassData>("Dophlin Height Fog", out var data))
                 {
                     data.material = feature.material; data.props = state.analyticProps; data.shaderPass = 0; data.source = source;
@@ -255,11 +241,11 @@ public class HeightFogFeature : ScriptableRendererFeature
             if (now - state.lastTime > 0.5f || (cameraPos - state.prevCameraPos).sqrMagnitude > 400f) state.historyValid = false;
             state.lastTime = now;
 
-            var fogUniforms = FogUniforms.From(fog, RenderSettings.sun, cameraPos);
-            fogUniforms.ApplyGlobal();
+            FogUniforms.Update(fog, RenderSettings.sun, cameraPos);
+            FogUniforms.ApplyGlobal();
             void Fill(MaterialPropertyBlock props)
             {
-                fogUniforms.Apply(props);
+                FogUniforms.Apply(props);
                 props.SetVector(IDs.size, new Vector4(width, height, 1f / width, 1f / height));
                 props.SetVector(IDs.parameters, new Vector4(s.samples, state.frame % 4096, s.temporalBlend, s.clampWidth));
                 props.SetVector(IDs.historyParams, new Vector4(state.historyValid ? 1 : 0, (float)s.debugView, 0, 0));
@@ -325,20 +311,19 @@ public class HeightFogFeature : ScriptableRendererFeature
 
         static RTHandle AllocHistory(string name, int width, int height)
         {
-            var rt = new RenderTexture(new RenderTextureDescriptor(width, height, GraphicsFormat.R32_UInt, GraphicsFormat.None))
-                { name = name, filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
-            rt.Create();
-            return RTHandles.Alloc(rt, true);
+            return RTHandles.Alloc(RenderUtil.Create(name, width, height, GraphicsFormat.R32_UInt, FilterMode.Point), true);
         }
     }
 
     // Fog profile from the two layers, plus lighting, computed once per frame. See HeightFog.hlsl for each vector.
-    struct FogUniforms
+    static class FogUniforms
     {
-        Vector4 breaks, density, above, slope, camera, sunColor, sunDir, phase, extinction, sky;
-        Color color;
+        static readonly int[] ids = { IDs.fogB, IDs.fogS, IDs.fogG, IDs.fogM, IDs.fogSunColor, IDs.fogSunDir, IDs.fogPhase, IDs.fogSunExtinction, IDs.fogSky };
+        static readonly Vector4[] values = new Vector4[ids.Length];
+        static Vector4 camera;
+        static Color color;
 
-        public static FogUniforms From(HeightFog fog, Light sun, Vector3 cameraPos)
+        public static void Update(HeightFog fog, Light sun, Vector3 cameraPos)
         {
             float topA = fog.top.value, softA = Mathf.Max(fog.softness.value, 0.01f), densityA = fog.density.value;
             float topB = fog.hazeTop.value, softB = Mathf.Max(fog.hazeSoftness.value, 0.01f), densityB = fog.hazeDensity.value;
@@ -346,7 +331,7 @@ public class HeightFogFeature : ScriptableRendererFeature
 
             var b = new Vector4(topA - softA, topA, topB - softB, topB);
             for (int i = 1; i < 4; i++)     // sort the four breakpoints
-                for (int j = i; j > 0 && b[j - 1] > b[j]; j--) { float t = b[j]; b[j] = b[j - 1]; b[j - 1] = t; }
+                for (int j = i; j > 0 && b[j - 1] > b[j]; j--) (b[j], b[j - 1]) = (b[j - 1], b[j]);
             Vector4 s = default, g = default, m = default;
             for (int i = 0; i < 4; i++) s[i] = Sigma(b[i]);
             for (int k = 2; k >= 0; k--) g[k] = g[k + 1] + 0.5f * (s[k] + s[k + 1]) * (b[k + 1] - b[k]);
@@ -369,47 +354,28 @@ public class HeightFogFeature : ScriptableRendererFeature
 
             bool lit = sun && sun.isActiveAndEnabled;
             var c = lit ? sun.color.linear * sun.intensity * fog.sunScattering.value : Color.black;
-            return new FogUniforms
-            {
-                breaks = b, density = s, above = g, slope = m,
-                camera = new Vector4(y, fogAbove, Sigma(y), 0),
-                color = fog.color.value,
-                sunColor = new Vector4(c.r, c.g, c.b, 0),
-                sunDir = lit ? -sun.transform.forward : Vector3.up,
-                phase = new Vector4(fog.anisotropy.value, fog.backScatter.value, fog.backAnisotropy.value, fog.multipleScattering.value),
-                extinction = new Vector4(fog.sunExtinction.value, 0.05f, 0, 0),
-                sky = new Vector4(fog.skyColors.value, 0, 0, 0),
-            };
+            values[0] = b; values[1] = s; values[2] = g; values[3] = m;
+            values[4] = new Vector4(c.r, c.g, c.b, 0);
+            values[5] = lit ? -sun.transform.forward : Vector3.up;
+            values[6] = new Vector4(fog.anisotropy.value, fog.backScatter.value, fog.backAnisotropy.value, fog.multipleScattering.value);
+            values[7] = new Vector4(fog.sunExtinction.value, 0.05f, 0, 0);
+            values[8] = new Vector4(fog.skyColors.value, 0, 0, 0);
+            camera = new Vector4(y, fogAbove, Sigma(y), 0);
+            color = fog.color.value;
         }
 
         // Also as globals, for transparent shaders that fog themselves (ApplyHeightFog), like clouds.
-        public void ApplyGlobal()
+        public static void ApplyGlobal()
         {
-            Shader.SetGlobalVector(IDs.fogB, breaks);
-            Shader.SetGlobalVector(IDs.fogS, density);
-            Shader.SetGlobalVector(IDs.fogG, above);
-            Shader.SetGlobalVector(IDs.fogM, slope);
+            for (int i = 0; i < ids.Length; i++) Shader.SetGlobalVector(ids[i], values[i]);
             Shader.SetGlobalColor(IDs.fogColor, color);
-            Shader.SetGlobalVector(IDs.fogSunColor, sunColor);
-            Shader.SetGlobalVector(IDs.fogSunDir, sunDir);
-            Shader.SetGlobalVector(IDs.fogPhase, phase);
-            Shader.SetGlobalVector(IDs.fogSunExtinction, extinction);
-            Shader.SetGlobalVector(IDs.fogSky, sky);
         }
 
-        public void Apply(MaterialPropertyBlock p)
+        public static void Apply(MaterialPropertyBlock p)
         {
-            p.SetVector(IDs.fogB, breaks);
-            p.SetVector(IDs.fogS, density);
-            p.SetVector(IDs.fogG, above);
-            p.SetVector(IDs.fogM, slope);
+            for (int i = 0; i < ids.Length; i++) p.SetVector(ids[i], values[i]);
             p.SetVector(IDs.fogCamera, camera);
             p.SetColor(IDs.fogColor, color);
-            p.SetVector(IDs.fogSunColor, sunColor);
-            p.SetVector(IDs.fogSunDir, sunDir);
-            p.SetVector(IDs.fogPhase, phase);
-            p.SetVector(IDs.fogSunExtinction, extinction);
-            p.SetVector(IDs.fogSky, sky);
             p.SetVector(IDs.blitScaleBias, new Vector4(1, 1, 0, 0));
         }
     }

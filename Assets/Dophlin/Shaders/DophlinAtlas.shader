@@ -76,7 +76,7 @@ Shader "Dophlin/Atlas"
                 float2 t = floor(i.uv), f = i.uv - t;
                 bool wall = i.flags.r > 0.5;
                 float s = floor(i.positionWS.y / _Band);
-                float band = 1 + (s - 3 * floor(s / 3));    // floored modulo: fmod goes negative below y=0    // strata follow world height
+                float band = 1 + (s - 3 * floor(s / 3));    // strata follow world height; floored modulo, as fmod goes negative below y=0
                 float row = wall ? band : 0;
                 float2 n = hash2(float3(t, row));
                 float variant = floor(n.x * COLS), rot = floor(n.y * 4);
@@ -94,7 +94,7 @@ Shader "Dophlin/Atlas"
                 float2 atlas = float2((variant + uv.x * 0.999) / COLS, (ROWS - 1 - row + uv.y * 0.999) / ROWS);
                 // Point-sampled, but pick the mip from the screen footprint (in 32 px tile texels) so distant ground is averaged, not aliased.
                 // Capped at mip 4 (2 px per tile) so the mips of neighbouring atlas tiles barely bleed.
-                float2 dx = ddx(i.uv) * 32, dy = ddy(i.uv) * 32;
+                float2 dx = ddx(i.uv) * TEXELS, dy = ddy(i.uv) * TEXELS;
                 float lod = clamp(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-6)), 0, 4);
                 half4 c = SAMPLE_TEXTURE2D_LOD(_BaseMap, sampler_point_clamp, atlas, lod);
 
@@ -116,11 +116,9 @@ Shader "Dophlin/Atlas"
             Tags { "LightMode" = "DepthOnly" }
             ColorMask R
             HLSLPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-            float4 vert(float4 positionOS : POSITION) : SV_POSITION { return TransformObjectToHClip(positionOS.xyz); }
-            half frag() : SV_Target { return 0; }
+            #pragma vertex DepthOnlyVert
+            #pragma fragment DepthOnlyFrag
+            #include "DepthPasses.hlsl"
             ENDHLSL
         }
         Pass
@@ -128,19 +126,9 @@ Shader "Dophlin/Atlas"
             Name "DepthNormals"
             Tags { "LightMode" = "DepthNormals" }
             HLSLPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-            struct Attributes { float4 positionOS : POSITION; float3 normalOS : NORMAL; };
-            struct Varyings { float4 positionCS : SV_POSITION; float3 normalWS : TEXCOORD0; };
-            Varyings vert(Attributes i)
-            {
-                Varyings o;
-                o.positionCS = TransformObjectToHClip(i.positionOS.xyz);
-                o.normalWS = TransformObjectToWorldNormal(i.normalOS);
-                return o;
-            }
-            half4 frag(Varyings i) : SV_Target { return half4(normalize(i.normalWS), 0); }
+            #pragma vertex DepthNormalsVert
+            #pragma fragment DepthNormalsFrag
+            #include "DepthPasses.hlsl"
             ENDHLSL
         }
     }

@@ -28,6 +28,12 @@ SAMPLER(sampler_DophlinLinearClamp);
 
 bool SkyActive() { return _SkySunTint.w > 0.5; }
 
+// A sun colour (URP light units) dimmed by the atmosphere the sunlight crossed; unchanged without the physical sky.
+float3 SkyDimSun(float3 color) { return SkyActive() ? color * _SkySunTint.rgb : color; }
+
+// The physical sun in URP light units, dimmed by the atmosphere.
+float3 SkySunLight() { return _SkySunColor.rgb / SKY_PI * _SkySunTint.rgb; }
+
 // ---- Medium -------------------------------------------------------------------------------------------------
 
 struct SkyMedium { float3 rayleigh; float mie; float3 extinction; };

@@ -13,7 +13,7 @@ public static class PaletteRecolor
     static bool Validate()
     {
         foreach (var o in Selection.objects)
-            if (o is Texture2D && o != null && AssetDatabase.GetAssetPath(o) != PalettePath)
+            if (o is Texture2D && AssetDatabase.GetAssetPath(o) != PalettePath)
                 return true;
         return false;
     }
@@ -44,7 +44,7 @@ public static class PaletteRecolor
             AssetDatabase.StartAssetEditing();
             foreach (var obj in Selection.objects)
             {
-                if (!(obj is Texture2D)) continue;
+                if (obj is not Texture2D) continue;
                 var path = AssetDatabase.GetAssetPath(obj);
                 if (path == PalettePath || path.EndsWith(Suffix + ".png")) continue;
 
@@ -61,8 +61,7 @@ public static class PaletteRecolor
 
         foreach (var p in created)
         {
-            var imp = AssetImporter.GetAtPath(p) as TextureImporter;
-            if (imp == null) continue;
+            var imp = (TextureImporter)AssetImporter.GetAtPath(p);
             imp.filterMode = FilterMode.Point;
             imp.textureCompression = TextureImporterCompression.Uncompressed;
             imp.SaveAndReimport();
@@ -88,7 +87,7 @@ public static class PaletteRecolor
         for (int i = 0; i < pixels.Length; i++)
         {
             var c = pixels[i];
-            int key = (c.r << 16) | (c.g << 8) | c.b;
+            int key = Key(c);
             if (!cache.TryGetValue(key, out var mapped))
             {
                 var lab = ToOklab(c);
@@ -124,8 +123,7 @@ public static class PaletteRecolor
         foreach (var c in tex.GetPixels32())
         {
             if (c.a < 128) continue;
-            int key = (c.r << 16) | (c.g << 8) | c.b;
-            if (set.Add(key)) list.Add(new Color32(c.r, c.g, c.b, 255));
+            if (set.Add(Key(c))) list.Add(new Color32(c.r, c.g, c.b, 255));
         }
         Object.DestroyImmediate(tex);
         return list;
@@ -143,6 +141,8 @@ public static class PaletteRecolor
             1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
             0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s);
     }
+
+    static int Key(Color32 c) => (c.r << 16) | (c.g << 8) | c.b;
 
     static float Linear(float v) => v <= 0.04045f ? v / 12.92f : Mathf.Pow((v + 0.055f) / 1.055f, 2.4f);
 }
