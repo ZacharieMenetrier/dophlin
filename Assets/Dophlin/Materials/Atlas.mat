@@ -68,7 +68,7 @@ Material:
     - _SrcBlendAlpha: 1
     - _Surface: 0
     - _XRMotionVectorsPass: 1
-    - _ZHigh: 141.61
+    - _ZHigh: 134.57
     - _ZLow: 0
     - _ZWrite: 1
     m_Colors:

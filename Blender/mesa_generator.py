@@ -6,7 +6,7 @@
 #      ledge of at least MIN_LEDGE or merges into one tall wall, never a paper-thin ledge.
 #   3. outlines: tier boundaries traced as shared arcs and simplified once each (neighbours always
 #      fit). Lakes: shores are Insets of the cliff outlines, islands Insets of the shores. Rivers:
-#      straight from summit lakes down to ground lakes, one cliff edge per waterfall.
+#      zig-zagging from summit lakes down to ground lakes, one cliff edge per waterfall.
 #   4. "Mesas": vertical walls, flat tops, the map's sides down to -AREA and a bottom: one closed,
 #      watertight block. Rock clusters at the foot of cliffs are added to it.
 #   5. "Bridges": stone arches between plateaus of the same height, deck level with the tops.
@@ -66,6 +66,8 @@ RIVER_WIDTH    = 6.0        # rivers from summit lakes down to ground lakes (0 =
                             #   one cliff edge, turning at most 30 degrees
 RIVERS_PER_LAKE = 3         #   up to this many rivers out of each summit lake, each its own way
 RIVER_BEND     = 45.0       #   on each level a river may bend once, by up to this many degrees
+RIVER_ZIG      = 20.0       #   and zig-zags left and right about every this far, at the same width,
+RIVER_SWAY     = 1.0        #   swinging this share of RIVER_WIDTH to each side (0 = straight)
 
 WATER_LEVEL    = 0.7        # water fills lakes and rivers to this share of their depth
 
@@ -96,7 +98,7 @@ MATERIALS      = {"Mesas": "Land", "Bridges": "Land", "Grass": "Grass"}   # an e
 # Lengths written in the code are scaled too (`* S`), so the same SEED gives the same shapes.
 S = WORLD_SCALE
 for _name in ("AREA HEIGHTS MIN_LEDGE MERGE_SIZE MERGE_REACH SIMPLIFY STRATA_MIN STRATA_DEPTH STEP_SIZE "
-              "LAKE_RIM GROUND_RIM LAKE_WATER GROUND_WATER EDGE_WATER LAKE_DEPTH LAKE_ISLAND RIVER_WIDTH "
+              "LAKE_RIM GROUND_RIM LAKE_WATER GROUND_WATER EDGE_WATER LAKE_DEPTH LAKE_ISLAND RIVER_WIDTH RIVER_ZIG "
               "BRIDGE_WIDTH BRIDGE_SPAN PILLAR_HEIGHT PILLAR_WIDTH DEBRIS_SIZE STUB_SPACING").split():
     _v = globals()[_name]
     globals()[_name] = type(_v)(x * S for x in _v) if isinstance(_v, (list, tuple)) else _v * S
@@ -1098,6 +1100,7 @@ def add_rivers(arcs, lakes):
     a, b = np.array([s[0] for s in segs]), np.array([s[1] for s in segs])
     seglen = np.hypot(*(b - a).T)
     placed = []                          # sides of the rivers already chosen
+    rrng = random.Random(SEED * 17 + 3)
 
     def hit(o, v):
         """First segment the ray o + t v meets: (t, index, where on it), or None."""
@@ -1227,6 +1230,44 @@ def add_rivers(arcs, lakes):
         """One side of the channel on level j, between ends[j] and ends[j + 1] (through its bend)."""
         return [ends[j][side]] + ([bends[j][side]] if j in bends else []) + [ends[j + 1][side]]
 
+    def zigzag(ends, bends, j):
+        """Both sides of the channel on level j, zig-zagging: each straight leg of the centre line is
+        cut every ~RIVER_ZIG and its points pushed left and right in turn, the first and last piece
+        kept straight (falls stay square to their edge); corners on the mitre line keep the width.
+        Half the sway, then straight, if it would come too close to anything."""
+        straight = (sides(ends, bends, j, 0), sides(ends, bends, j, 1))
+        if RIVER_SWAY <= 0:
+            return straight
+        mid = lambda e: (np.array(e[0]) + e[1]) / 2
+        normal = lambda d: np.array([-d[1], d[0]]) / np.linalg.norm(d)
+        route = [mid(ends[j])] + ([mid(bends[j])] if j in bends else []) + [mid(ends[j + 1])]
+        for scale in (1.0, 0.5):
+            c, flip, zigs = [route[0]], rrng.choice((-1, 1)), 0
+            for A, B in zip(route, route[1:]):
+                n, side = int(math.dist(A, B) / RIVER_ZIG), normal(B - A)
+                for k in range(1, n):
+                    if 1 < k < n - 1:            # inner points: jittered along, pushed sideways
+                        flip, zigs = -flip, zigs + 1
+                        c.append(A + (B - A) * (k + rrng.uniform(-0.2, 0.2)) / n +
+                                 side * flip * scale * RIVER_SWAY * W * rrng.uniform(0.7, 1.3))
+                    else:
+                        c.append(A + (B - A) * k / n)
+                c.append(B)
+            if not zigs:
+                return straight
+            o = 1 if np.dot(normal(c[1] - c[0]), ends[j][0] - c[0]) > 0 else -1
+            S0, S1 = [ends[j][0]], [ends[j][1]]
+            for i in range(1, len(c) - 1):
+                n0, n1 = normal(c[i] - c[i - 1]), normal(c[i + 1] - c[i])
+                m = (n0 + n1) / np.linalg.norm(n0 + n1); off = o * m * (W / 2) / np.dot(m, n0)
+                S0.append(c[i] + off); S1.append(c[i] - off)
+            S0.append(ends[j + 1][0]); S1.append(ends[j + 1][1])
+            pts = [P + (Q - P) * f for s in (S0, S1) for P, Q in zip(s[1:-2], s[2:-1])
+                   for f in np.linspace(0, 1, max(2, int(math.dist(P, Q) / S) + 1))]
+            if gap(np.array(pts), set()) >= MIN_LEDGE / 2:
+                return S0, S1
+        return straight
+
     rivers, used = [], set()
     for _ in range(RIVERS_PER_LAKE):
         for k, lake in lakes:
@@ -1236,13 +1277,13 @@ def add_rivers(arcs, lakes):
             score, back, mouths, levels, end, first, bends = best
             used.add(first)
             ends = [(back[1], back[2])] + [(m[0], m[1]) for m in mouths] + [(end[0], end[1])]
-            rivers.append((lake, back, mouths, levels, end, bends, ends))
-            for j in range(len(ends) - 1):
-                for side in (0, 1):
-                    s = sides(ends, bends, j, side); placed += zip(s, s[1:])
+            banks = [zigzag(ends, bends, j) for j in range(len(ends) - 1)]
+            rivers.append((lake, back, mouths, levels, end, bends, ends, banks))
+            for s in sum(map(list, banks), []):
+                placed += zip(s, s[1:])
     # carve them: a notch through the rim, a channel on each level, open into the ground lake;
     # where it drops, the wall stays, its top cut down to the water
-    for lake, back, mouths, levels, end, bends, ends in rivers:
+    for lake, back, mouths, levels, end, bends, ends, banks in rivers:
         wet = [lake] + [new_water(lev) for lev in levels[1:-1]] + [end[2]]
         cut(arcs, back[1], back[2], None)
         for j, (M1, M2, seg) in enumerate(mouths):
@@ -1254,7 +1295,7 @@ def add_rivers(arcs, lakes):
         cut(arcs, end[0], end[1], None)
         for j in range(len(ends) - 1):   # the channel's sides on each level
             for side in (0, 1):
-                arcs.append({"pts": [xy_node(p) for p in sides(ends, bends, j, side)], "pair": tuple(sorted((levels[j], wet[j])))})
+                arcs.append({"pts": [xy_node(p) for p in banks[j][side]], "pair": tuple(sorted((levels[j], wet[j])))})
     print(f"Rivers: {len(rivers)} ({sum(len(r[5]) for r in rivers)} bends), {sum(len(r[2]) for r in rivers)} falls.")
 
 
