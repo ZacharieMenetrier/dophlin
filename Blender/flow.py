@@ -6,11 +6,11 @@
 #   wide, and passes over the falls' lips (their curl is rasterized too) into the water below.
 #   Curl-noise eddies (Bridson et al., SIGGRAPH 2007), faded out at the shores so they slide along them,
 #   keep still lakes moving.
-#   Saved as Blender/flow_map.png: RG the flow along Blender x, y, encoded as 0.5 + 0.5 * dir * sqrt(|v| / vmax)
+#   Saved as Assets/Dophlin/Textures/flow_map.png: RG the flow along Blender x, y, encoded as 0.5 + 0.5 * dir * sqrt(|v| / vmax)
 #   (finer steps for slow water); B the signed distance to the nearest shore (water side positive), A the
 #   distance to the nearest waterfall's foot, both exact to the mesh's edges so they stay sharp between texels.
 #   The square, vmax and the distances' ranges go on the scene (flow_rect, flow_vmax, flow_ranges) for the export.
-#   Also bakes the water's ripples (Blender/water_ripples.png), which don't depend on the world: a tiling
+#   Also bakes the water's ripples (Assets/Dophlin/Textures/water_ripples.png), which don't depend on the world: a tiling
 #   height field of RIPPLE_TILE m, RIPPLE_PX texels a side (the atlas' texel size), as RG its slope along
 #   Blender x, y (0.5 + 0.5 * slope / max slope) and B its height.
 # Usage: Run Script in Blender after world.py (it runs it by itself).
@@ -36,8 +36,8 @@ RIPPLE_TILE = 16.0          # m: the ripples repeat every this many metres,
 RIPPLE_PX   = 128           #   in this many texels (the atlas' 32 texels per 4 m)
 RIPPLE_WAVES = 28           # sine waves summed into the ripples,
 RIPPLE_CYCLES = (3, 12)     #   each repeating this many times per tile (1.3 to 5 m long)
-PATH        = "/Users/zac/Documents/dophlin/Blender/flow_map.png"
-RIPPLE_PATH = "/Users/zac/Documents/dophlin/Blender/water_ripples.png"
+PATH        = "/Users/zac/Documents/dophlin/Assets/Dophlin/Textures/flow_map.png"
+RIPPLE_PATH = "/Users/zac/Documents/dophlin/Assets/Dophlin/Textures/water_ripples.png"
 
 
 def water_objects():

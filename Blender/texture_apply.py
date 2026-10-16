@@ -24,7 +24,7 @@ bpy.context.view_layer.update()    # world matrices of objects just made (e.g. a
 # ---------- atlas ----------
 # 4x7 tiles of 32 px; rows from the top: ground, cliff strata A, B, water, rocks (stubs + debris),
 # tree wood (trunks + branches), leaves (tree pads)
-ATLAS = "/Users/zac/Documents/dophlin/Blender/tex_atlas.png"
+ATLAS = "/Users/zac/Documents/dophlin/Assets/Dophlin/Textures/tex_atlas.png"
 im = bpy.data.images.load(ATLAS, check_existing=True)
 
 # ---------- UVs + kind per face ----------

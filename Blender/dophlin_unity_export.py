@@ -9,7 +9,7 @@ bl_info = {
     "location": "3D View > Sidebar > Dophlin",
 }
 
-import bpy, os, json, math, shutil, subprocess, time
+import bpy, os, json, math, subprocess, time
 import numpy as np
 
 PROJECT = "/Users/zac/Documents/dophlin"
@@ -117,10 +117,6 @@ def export_all():
         tmp = bpy.data.objects.new(design(me), me); bpy.context.scene.collection.objects.link(tmp)
         export_fbx([tmp], f"{A}/Models/Trees/{tmp.name}.fbx")
         bpy.data.objects.remove(tmp)
-    shutil.copy(PROJECT + "/Blender/tex_atlas.png", f"{A}/Textures/tex_atlas.png")
-    for f in ("flow_map.png", "water_ripples.png"):
-        if os.path.exists(f"{PROJECT}/Blender/{f}"):
-            shutil.copy(f"{PROJECT}/Blender/{f}", f"{A}/Textures/{f}")
     place = [{"tile": int(o.users_collection[0].name.split()[-1]), "name": o.name, "mesh": design(o.data),
               "p": list(o.location), "rz": math.degrees(o.rotation_euler.z)} for o in trees]
     json.dump(place, open(f"{A}/Data/tree_placements.json", "w"))
