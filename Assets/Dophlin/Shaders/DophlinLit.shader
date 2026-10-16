@@ -10,6 +10,9 @@ Shader "Dophlin/Lit"
         [MainTexture] _BaseMap ("Texture", 2D) = "white" {}
         [MainColor] _BaseColor ("Color", Color) = (1, 1, 1, 1)
         [Toggle(DOPHLIN_FLAT)] _Flat ("Flat (characters: world shadows only, no shading)", Float) = 0
+        [Toggle(DOPHLIN_CUTOUT)] _Cutout ("Cutout (alpha clip with the map below)", Float) = 0
+        _CutoutMap ("Cutout map (R: white = opaque, black = clipped)", 2D) = "white" {}
+        _Cutoff ("Cutoff", Range(0, 1)) = 0.5
         [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull (Off = both faces, e.g. grass blades)", Float) = 2
         [Enum(No, 0, Yes, 64)] _Character ("Character (never darkened by blob shadows)", Float) = 0
     }
@@ -20,9 +23,12 @@ Shader "Dophlin/Lit"
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         TEXTURE2D(_BaseMap); SAMPLER(sampler_BaseMap);
+        TEXTURE2D(_CutoutMap); SAMPLER(sampler_CutoutMap);
         CBUFFER_START(UnityPerMaterial)
             float4 _BaseMap_ST;
+            float4 _CutoutMap_ST;
             half4 _BaseColor;
+            half _Cutoff;
         CBUFFER_END
         ENDHLSL
 
@@ -40,6 +46,7 @@ Shader "Dophlin/Lit"
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile_fragment _ DOPHLIN_UNLIT
             #pragma shader_feature_local_fragment _ DOPHLIN_FLAT
+            #pragma shader_feature_local _ DOPHLIN_CUTOUT
             #include "TexelLighting.hlsl"
 
             struct Attributes { float4 positionOS : POSITION; float3 normalOS : NORMAL; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID };
@@ -59,6 +66,9 @@ Shader "Dophlin/Lit"
             half4 frag(Varyings i, FRONT_FACE_TYPE face : FRONT_FACE_SEMANTIC) : SV_Target
             {
                 half3 normalWS = normalize(i.normalWS) * IS_FRONT_VFACE(face, 1, -1);     // back faces (Cull Off) light with their own side
+            #if DOPHLIN_CUTOUT
+                clip(SAMPLE_TEXTURE2D(_CutoutMap, sampler_CutoutMap, TRANSFORM_TEX(i.uv, _CutoutMap)).r - _Cutoff);
+            #endif
                 half4 albedo = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv) * _BaseColor;
             #if DOPHLIN_UNLIT
                 return half4(albedo.rgb * UnlitLight(), 1);
@@ -107,6 +117,7 @@ Shader "Dophlin/Lit"
             #pragma vertex DepthOnlyVert
             #pragma fragment DepthOnlyFrag
             #pragma multi_compile_instancing
+            #pragma shader_feature_local _ DOPHLIN_CUTOUT
             #include "DepthPasses.hlsl"
             ENDHLSL
         }
@@ -119,6 +130,7 @@ Shader "Dophlin/Lit"
             #pragma vertex DepthNormalsVert
             #pragma fragment DepthNormalsFrag
             #pragma multi_compile_instancing
+            #pragma shader_feature_local _ DOPHLIN_CUTOUT
             #include "DepthPasses.hlsl"
             ENDHLSL
         }

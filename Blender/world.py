@@ -4,7 +4,9 @@
 #   ("Mesas 1", "Water 1", ...) and go in its own collection ("Tile 1", trees in "Trees 1").
 #   All around the grid, the outer lakes spill over the edge: one waterfall per side
 #   ("Rim Waterfall"), like the others (as thick as the water, curling over the lip in 6
-#   vertices), plunging down the whole cube; mitred at the corners (one closed ring).
+#   vertices), plunging down the whole cube; mitred at the corners (one closed ring). Made
+#   first, so texture_apply.py textures it like the tiles' water. Then flow.py bakes where all
+#   the water goes, over the whole grid.
 #   Running it again replaces the tiles.
 # Usage: Run Script in Blender (the other scripts must be in FOLDER).
 
@@ -83,6 +85,7 @@ def rim_waterfall(size):
             faces.append((a_ + i, b_ + i, b_ + j, a_ + j))
     me = bpy.data.meshes.new("Rim Waterfall")
     me.from_pydata(verts, [], faces)
+    me.attributes.new("lip", 'FLOAT', 'FACE').data.foreach_set('value', [lip + deep] * len(faces))   # as mesa_generator's falls
     bm = bmesh.new(); bm.from_mesh(me)
     bmesh.ops.triangulate(bm, faces=bm.faces)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
@@ -97,6 +100,7 @@ def world():
     size = setting("mesa_generator.py", "AREA") * WORLD_SCALE
     scene = bpy.context.scene
     cursor = scene.cursor.location.copy()
+    rim_waterfall(size)
     for t in range(GRID[0] * GRID[1]):
         n = t + 1
         seed = SEEDS[t % len(SEEDS)] if SEEDS else n
@@ -118,9 +122,9 @@ def world():
             scene.collection.children.unlink(trees)
             tile.children.link(trees)
             trees.name = f"Trees {n}"
-    rim_waterfall(size)
     scene.cursor.location = cursor
     bpy.context.view_layer.active_layer_collection = bpy.context.view_layer.layer_collection
+    run("flow.py")
 
 
 if __name__ == "__main__":

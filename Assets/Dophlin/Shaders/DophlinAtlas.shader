@@ -1,5 +1,5 @@
 // Port of AtlasMat (Blender/texture_apply.py): picks a 32 px tile of the 4x7 atlas per 4 m square.
-// Rows from the top: ground, cliff strata A, B, C (by world height), rocks, tree wood, leaves.
+// Rows from the top: ground, cliff strata A, B (by world height), water (Dophlin/Water), rocks, tree wood, leaves.
 // Per-face data comes from Blender's export (dophlin_unity_export.py):
 //   vertex colour: r wall, g rock, b wood, a leaf.
 // Lit per texel (TexelLighting.hlsl): sun and shadows are sampled at the centre of each 32 px tile texel.
@@ -76,7 +76,7 @@ Shader "Dophlin/Atlas"
                 float2 t = floor(i.uv), f = i.uv - t;
                 bool wall = i.flags.r > 0.5;
                 float s = floor(i.positionWS.y / _Band);
-                float band = 1 + (s - 3 * floor(s / 3));    // strata follow world height; floored modulo, as fmod goes negative below y=0
+                float band = 1 + (s - 2 * floor(s / 2));    // strata follow world height; floored modulo, as fmod goes negative below y=0
                 float row = wall ? band : 0;
                 float2 n = hash2(float3(t, row));
                 float variant = floor(n.x * COLS), rot = floor(n.y * 4);

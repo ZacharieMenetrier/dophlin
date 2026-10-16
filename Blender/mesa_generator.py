@@ -10,7 +10,9 @@
 #   4. "Mesas": vertical walls, flat tops, the map's sides down to -AREA and a bottom: one closed,
 #      watertight block. Rock clusters at the foot of cliffs are added to it.
 #   5. "Bridges": stone arches between plateaus of the same height, deck level with the tops.
-#   6. "Water": lakes and rivers filled, waterfalls over the cliffs.
+#   6. "Water": lakes and rivers filled, waterfalls over the cliffs. Face attributes for flow.py and
+#      the water shader: `spring` = 1 on summit lakes (where rivers start), `lip` = the water's top at
+#      a waterfall's lip on its faces (-1e4 elsewhere).
 #   7. "Grass": separate upright quads (0-1 UV each) on the flat ground floor and bridge decks.
 # Usage: place the 3D cursor, paste into a Text Editor, Run Script (world.py runs it per tile).
 
@@ -80,8 +82,11 @@ STUB_SPACING   = 25.0       #   clusters at least this far apart
 OVERLAP        = 0.3        #   rocks may bite into each other by up to this share of their size;
                             #   overlapping ones differ in height by 30 %+
 
-GRASS_DENSITY  = 0.1        # grass cards per square meter of flat ground floor and bridge deck (0 = none)
-GRASS_SIZE     = 0.5        # a card is this wide and tall (not scaled: player-sized)
+GRASS_DENSITY  = 0.2        # grass cards per square meter in the densest patches of flat ground, plateau tops
+                            #   and bridge decks (0 = none)
+GRASS_SIZE     = (0.3, 0.7) # a card is this wide and tall, min and max (not scaled: player-sized)
+GRASS_PATCH    = 12.0       # size in meters of the dense / scarce patches
+GRASS_CONTRAST = 1.5        # 0 = even half density everywhere, higher = sharper bare patches and thicker ones
 GRASS_MARGIN   = 0.1        # extra room between a card and any cliff, rock, water or deck edge
 
 MATERIALS      = {"Mesas": "Land", "Bridges": "Land", "Grass": "Grass"}   # an existing material of
@@ -208,10 +213,13 @@ def link_object(name, me):
     bpy.context.collection.objects.link(obj)
     return obj
 
-def make_object(name, verts, faces, merge=False):
-    """New triangulated object, normals pointing out (optionally duplicate vertices merged)."""
+def make_object(name, verts, faces, merge=False, attrs={}):
+    """New triangulated object, normals pointing out (optionally duplicate vertices merged), with
+    float face attributes {name: a value per face}."""
     me = bpy.data.meshes.new(name)
     me.from_pydata(verts, [], faces)
+    for k, vals in attrs.items():
+        me.attributes.new(k, 'FLOAT', 'FACE').data.foreach_set('value', np.asarray(vals, np.float32))
     bm = bmesh.new(); bm.from_mesh(me)
     if merge:
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)
@@ -1539,13 +1547,14 @@ def open_fall_feet(obj, deep):
         bmesh.ops.delete(bm, geom=[f for f in surface() if in_hole(f)], context='FACES_ONLY')
     bm.to_mesh(obj.data); bm.free(); obj.data.update()
 
-def add_water(tops):
+def add_water(tops, summits):
     """One closed object "Water": every lake and channel filled to WATER_LEVEL of its depth
     (bottom on the floor, sides on the walls, islands left out; open along the map's edge so tiles'
     water joins, and open into each waterfall). Each waterfall is a slab as thick as the water,
-    curling over the lip in 6 vertices and plunging down to the water below."""
+    curling over the lip in 6 vertices and plunging down to the water below. The tops of the
+    `summits` water labels get `spring`, the waterfalls' faces `lip`."""
     deep = WATER_LEVEL * LAKE_DEPTH
-    verts, faces = [], []
+    verts, faces, spring, lips = [], [], [], []
     def V(x, y, z):
         verts.append((float(x), float(y), float(z))); return len(verts) - 1
     by = defaultdict(list)
@@ -1577,10 +1586,12 @@ def add_water(tops):
             top[n], bot[n] = V(*node_xy(n), H[lab] + deep), V(*node_xy(n), H[lab])
         for t in tris:
             faces.append(tuple(top[n] for n in t)); faces.append(tuple(bot[n] for n in t[::-1]))
+            spring += [float(lab in summits), 0.0]
         rim = [(a, b) for t in tris for a, b in zip(t, t[1:] + t[:1]) if count[frozenset((a, b))] == 1]
         for a, b in rim:
             if not on_map_edge(a, b) and not at_mouth(lab, a, b):
-                faces.append((bot[a], bot[b], top[b], top[a]))
+                faces.append((bot[a], bot[b], top[b], top[a])); spring.append(0.0)
+    lips = [-1e4] * len(faces)
     for M1, M2, v, lo, hi in FALLS:     # waterfalls: the profile across the lip, swept along it
         lip = H[hi]                     # the notch floor, at the wall's new top
         prof = [(0.0, H[lo] + deep), (deep, H[lo] + deep)] + \
@@ -1592,9 +1603,10 @@ def add_water(tops):
         faces.append(tuple(ring[0][::-1])); faces.append(tuple(ring[1]))
         faces += [(ring[0][i], ring[0][(i + 1) % m], ring[1][(i + 1) % m], ring[1][i]) for i in range(m)
                   if i not in (0, m - 2)]   # (not across the lake's mouth, nor the underside)
+        spring += [0.0] * (len(faces) - len(spring)); lips += [lip + deep] * (len(faces) - len(lips))
     if not faces:
         return None
-    obj = make_object("Water", verts, faces)
+    obj = make_object("Water", verts, faces, attrs={"spring": spring, "lip": lips})
     open_fall_feet(obj, deep)
     print(f"Water: {len(by)} bodies, {len(FALLS)} waterfalls, {len(obj.data.polygons)} triangles.")
     return obj
@@ -1696,15 +1708,17 @@ def mark_lake_floors(obj):
 
 # ---------- step 7: grass cards ----------
 def add_grass(obj, bridges):
-    """One object "Grass": GRASS_DENSITY upright square cards per m2 on the flat ground floor
-    (height 0, not `rock`) and on the bridge decks, each its own quad (UV 0-1), bottom edge on the
+    """One object "Grass": up to GRASS_DENSITY upright square cards per m2 on flat, non-`rock` ground
+    at any height (the floor, plateau tops) and on the bridge decks, thinned by Perlin noise into
+    dense and scarce patches, each its own quad (UV 0-1) of random size, bottom edge on the
     surface, random heading. A card is dropped if it could come within half a card plus GRASS_MARGIN
     of the surface's edge (cliff foot, shore, deck side) or a rock outline, or if it's inside a
     rock or under something lower than the card is tall."""
     if GRASS_DENSITY <= 0:
         return None
     grng = np.random.default_rng(SEED * 3571 + 11)
-    reach = GRASS_SIZE / 2 + GRASS_MARGIN + 0.05                 # (+ half the outline sample spacing)
+    smax = GRASS_SIZE[1]
+    reach = smax / 2 + GRASS_MARGIN + 0.05                 # (+ half the outline sample spacing)
 
     def mesh_arrays(me):
         """Vertices, triangles (vertex indices) and per triangle: rock, area, normal z."""
@@ -1741,19 +1755,22 @@ def add_grass(obj, bridges):
         return seg[own, 0] + d[own] * t[:, None]
 
     def scatter(co, tri, area, pick):
-        """Random points on the chosen triangles, GRASS_DENSITY per m2."""
+        """Random points on the chosen triangles, GRASS_DENSITY per m2, kept with a Perlin-noise chance."""
         idx = np.flatnonzero(pick)
         if not len(idx):
             return np.empty((0, 3))
         n = grng.poisson(area[idx].sum() * GRASS_DENSITY)
         t = co[tri[grng.choice(idx, n, p=area[idx] / area[idx].sum())]]
         r, s = np.sqrt(grng.random(n))[:, None], grng.random(n)[:, None]
-        return (1 - r) * t[:, 0] + r * (1 - s) * t[:, 1] + r * s * t[:, 2]
+        p = (1 - r) * t[:, 0] + r * (1 - s) * t[:, 1] + r * s * t[:, 2]
+        keep = [0.5 + GRASS_CONTRAST * noise.noise(Vector((x / GRASS_PATCH, y / GRASS_PATCH, 3.7))) > grng.random()
+                for x, y in p[:, :2].tolist()]
+        return p[keep]
 
     sets = []                                                    # per surface: points, outline samples
     co, tri, rock, area, nz = mesh_arrays(obj.data)
     zmax = np.abs(co[tri][:, :, 2]).max(1)
-    ground = (nz > 0.999) & (zmax < 0.01) & (rock == 0)
+    ground = (nz > 0.999) & (rock == 0)
     seg, used = welded_edges(co, tri, ground)
     rseg, _ = welded_edges(co, tri, (zmax < 0.5 * S) & (rock == 1))   # rocks standing on the ground
     outline = np.concatenate([seg[used == 1], rseg])
@@ -1770,7 +1787,7 @@ def add_grass(obj, bridges):
         """Inside a solid (a rock), or something above within the card's height."""
         for tr in trees:
             loc, nrm, _, dist = tr.ray_cast(Vector((x, y, z + 0.02)), Vector((0, 0, 1)))
-            if loc is not None and (nrm.z > 0 or dist < GRASS_SIZE + GRASS_MARGIN):
+            if loc is not None and (nrm.z > 0 or dist < smax + GRASS_MARGIN):
                 return True
         return False
 
@@ -1809,8 +1826,9 @@ def add_grass(obj, bridges):
         return None
     base = np.array(base)
     ang = grng.uniform(0, math.pi, n)
-    along = np.stack([np.cos(ang), np.sin(ang), np.zeros(n)], 1) * (GRASS_SIZE / 2)
-    up = np.array([0, 0, GRASS_SIZE])
+    size = grng.uniform(*GRASS_SIZE, n)[:, None]
+    along = np.stack([np.cos(ang), np.sin(ang), np.zeros(n)], 1) * (size / 2)
+    up = np.zeros((n, 3)); up[:, 2] = size[:, 0]
     verts = np.stack([base - along, base + along, base + along + up, base - along + up], 1)   # (n, 4, 3)
     me = bpy.data.meshes.new("Grass")
     me.vertices.add(4 * n); me.vertices.foreach_set('co', verts.ravel())
@@ -1831,7 +1849,8 @@ def generate():
     arcs = trace_arcs(L)
     comps, outer = patch_sides(arcs, L)
     simplify_arcs(arcs)
-    add_rivers(arcs, add_lakes(arcs, L, comps, outer))
+    lakes = add_lakes(arcs, L, comps, outer)
+    add_rivers(arcs, lakes)
     obj, tops = build_mesh(arcs, L)
     for o in bpy.context.selected_objects:
         o.select_set(False)
@@ -1839,7 +1858,7 @@ def generate():
     print(f"Mesas: {len(arcs)} outline arcs, {len(obj.data.polygons)} triangles.")
     mark_lake_floors(obj)
     bridges = add_bridges(heightfield(obj.data), L)
-    water = add_water(tops)
+    water = add_water(tops, {b for k, b in lakes if k})
     add_stubs(obj, [bridges, water])
     add_grass(obj, bridges)
 

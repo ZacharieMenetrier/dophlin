@@ -1,7 +1,8 @@
-"""Run in Blender (Scripting tab) AFTER mesa_generator.py: applies the debug atlas to Mesas and Bridges.
+"""Run in Blender (Scripting tab) AFTER mesa_generator.py: applies the debug atlas to Mesas, Bridges,
+Water (and the Rim Waterfall when world.py made it) and the trees.
 View it in Material Preview or Rendered shading."""
 
-import bpy, bmesh, numpy as np
+import bpy, bmesh, re, numpy as np
 from collections import defaultdict
 from mathutils import Vector, Matrix
 from mathutils.bvhtree import BVHTree
@@ -9,7 +10,7 @@ from mathutils.bvhtree import BVHTree
 TILE = 4.0          # metres per texture tile (the texel density: kept whatever WORLD_SCALE)
 CELL = 32           # pixels per tile
 COLS, ROWS = 4, 7
-ROCK, WOOD, LEAF = 4, 5, 6   # their atlas rows (from the top)
+WATER, ROCK, WOOD, LEAF = 3, 4, 5, 6   # their atlas rows (from the top)
 WORLD_SCALE = 3.0   # the world's scale (mesa_generator.py WORLD_SCALE): the strata grow with the cliffs
 BAND = 8.0 * WORLD_SCALE   # height of a colour stratum (m)
 AO_HEIGHT = 2.5     # vertical occlusion: walls, rocks and trunks darken over this many m above their foot,
@@ -21,8 +22,8 @@ LOW_DARK = 0.6      # everything darkens linearly with height: the highest top u
 bpy.context.view_layer.update()    # world matrices of objects just made (e.g. away from the origin)
 
 # ---------- atlas ----------
-# 4x7 tiles of 32 px; rows from the top: ground, cliff strata A, B, C, rocks (stubs + debris),
-# tree wood (trunks + branches), leaves (tree pads + bushes)
+# 4x7 tiles of 32 px; rows from the top: ground, cliff strata A, B, water, rocks (stubs + debris),
+# tree wood (trunks + branches), leaves (tree pads)
 ATLAS = "/Users/zac/Documents/dophlin/Blender/tex_atlas.png"
 im = bpy.data.images.load(ATLAS, check_existing=True)
 
@@ -48,7 +49,7 @@ def wall_panels(bm):
 def panel_foot(panel, mw, ground):
     """Object-space z of the land just below the panel's bottom, or None (a wall in the air:
     above a recess or an overhang). Rays go down just in front of the wall, from 0.5 m above
-    each bottom corner (rocks and bushes are sunk), moved 0.3 m along the wall towards the
+    each bottom corner (rocks are sunk), moved 0.3 m along the wall towards the
     panel's middle (not off its ends)."""
     verts = {v for f in panel for v in f.verts}
     lo = min(v.co.z for v in verts)
@@ -87,7 +88,7 @@ def project(me, mw, tree=False, ground=None):
             co = mw @ l.vert.co
             l[uv].uv = (co[ax[0]] / TILE, co[ax[1]] / TILE)
         z = (mw @ f.calc_center_median()).z
-        f[kind] = 0 if f.normal.z > 0.7 else 1 + int(z // BAND) % 3
+        f[kind] = 0 if f.normal.z > 0.7 else 1 + int(z // BAND) % 2
         if tree:
             f[wood] = 0 if f[leaf] else 1
         f[foot] = -1e4                                  # none (flat faces, walls in the air)
@@ -109,6 +110,9 @@ if mesas:
 for name in ('Mesas', 'Bridges'):
     o = bpy.data.objects.get(name)
     if o: project(o.data, o.matrix_world, ground=land)
+for name in ('Water', 'Rim Waterfall'):          # no vertical occlusion on water
+    o = bpy.data.objects.get(name)
+    if o: project(o.data, o.matrix_world)
 trees = bpy.data.collections.get('Trees')
 tree_objs = [o for o in trees.all_objects if o.type == 'MESH'] if trees else []
 tree_meshes = {o.data for o in tree_objs}
@@ -126,8 +130,8 @@ if mesas:
     z_low = max(area, key=area.get)              # the ground: the dry level with the most flat area
     z_high = max(area)
 for o in tree_objs:
-    if o.data.users == 1:                       # placed once (the bushes): world land below
-        project(o.data, o.matrix_world, tree=True, ground=land)
+    if o.data.users == 1:                       # placed once (the rocks): world land below
+        project(o.data, o.matrix_world, ground=land)
 for me in {o.data for o in tree_objs if o.data.users > 1}:   # tree designs, shared by copies
     project(me, Matrix(), tree=True)
 
@@ -154,12 +158,13 @@ tu, tv = math('FLOOR', u), math('FLOOR', v)
 fu, fv = math('SUBTRACT', u, tu), math('SUBTRACT', v, tv)
 att = node('ShaderNodeAttribute', attribute_name='kind', attribute_type='GEOMETRY')
 geo = node('ShaderNodeNewGeometry'); gs = node('ShaderNodeSeparateXYZ'); L.new(geo.outputs['Position'], gs.inputs[0])
-band = math('ADD', 1, math('MODULO', math('ADD', math('FLOOR', math('DIVIDE', gs.outputs[2], BAND)), 300), 3))   # +300 (a multiple of 3): MODULO truncates, walls below z=0 would fall to row 0
+band = math('ADD', 1, math('MODULO', math('ADD', math('FLOOR', math('DIVIDE', gs.outputs[2], BAND)), 300), 2))   # +300 (even): MODULO truncates, walls below z=0 would fall to row 0
 kz = math('MULTIPLY', band, math('GREATER_THAN', att.outputs['Fac'], 0.5))   # per pixel: strata follow world height
 rk = node('ShaderNodeAttribute', attribute_name='rock', attribute_type='GEOMETRY')   # 0 where missing
 isr = math('GREATER_THAN', rk.outputs['Fac'], 0.5)
 wd = node('ShaderNodeAttribute', attribute_name='wood', attribute_type='GEOMETRY')   # trees only
-lf = node('ShaderNodeAttribute', attribute_name='leaf', attribute_type='GEOMETRY')   # trees + bushes
+lf = node('ShaderNodeAttribute', attribute_name='leaf', attribute_type='GEOMETRY')   # trees
+wt = node('ShaderNodeValue', name='water'); wt.outputs[0].default_value = 0   # 1 in WaterMat: the water row
 cmb = node('ShaderNodeCombineXYZ'); L.new(tu, cmb.inputs[0]); L.new(tv, cmb.inputs[1]); L.new(kz, cmb.inputs[2])
 wn = node('ShaderNodeTexWhiteNoise', noise_dimensions='3D'); L.new(cmb.outputs[0], wn.inputs[0])
 sc = node('ShaderNodeSeparateColor'); L.new(wn.outputs['Color'], sc.inputs[0])
@@ -179,6 +184,7 @@ rv = sel(sel(sel(fv, fu, eq(rot, 1)), iv, eq(rot, 2)), iu, eq(rot, 3))
 # walls: mirror u when rot is odd
 mu = sel(fu, iu, math('MODULO', rot, 2))
 fu2, fv2 = sel(ru, mu, isw), sel(rv, fv, isw)
+kz = sel(kz, WATER, wt.outputs[0])
 kz = sel(kz, ROCK, isr)                          # rocks: own row, tops and walls
 kz = sel(kz, WOOD, math('GREATER_THAN', wd.outputs['Fac'], 0.5))
 kz = sel(kz, LEAF, math('GREATER_THAN', lf.outputs['Fac'], 0.5))
@@ -207,4 +213,12 @@ unlit = node('ShaderNodeEmission'); L.new(shade.outputs[2], unlit.inputs[0])   #
 outn = node('ShaderNodeOutputMaterial'); L.new(unlit.outputs[0], outn.inputs[0])
 for me in [o.data for o in map(bpy.data.objects.get, ('Mesas', 'Bridges')) if o] + list(tree_meshes):
     me.materials.clear(); me.materials.append(m)
+# water: its own material (Dophlin/Water in Unity), for now AtlasMat on the water row
+w = bpy.data.materials.get('WaterMat')
+if w: bpy.data.materials.remove(w)
+w = m.copy(); w.name = 'WaterMat'
+w.node_tree.nodes['water'].outputs[0].default_value = 1
+for o in bpy.data.objects:                     # every tile's water (world.py runs this per tile: "Water 1", ...)
+    if o.type == 'MESH' and re.fullmatch(r"Water( \d+)?|Rim Waterfall", o.name):
+        o.data.materials.clear(); o.data.materials.append(w)
 

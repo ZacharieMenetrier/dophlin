@@ -7,7 +7,22 @@ ModelImporter:
   - first:
       type: UnityEngine:Material
       assembly: UnityEngine.CoreModule
+      name: AtlasMat
+    second: {fileID: 2100000, guid: 61eb42ca68106462f9aff31b2b917f26, type: 2}
+  - first:
+      type: UnityEngine:Material
+      assembly: UnityEngine.CoreModule
+      name: No Name
+    second: {fileID: 2100000, guid: 61eb42ca68106462f9aff31b2b917f26, type: 2}
+  - first:
+      type: UnityEngine:Material
+      assembly: UnityEngine.CoreModule
       name: W
+    second: {instanceID: 0}
+  - first:
+      type: UnityEngine:Material
+      assembly: UnityEngine.CoreModule
+      name: WaterMat
     second: {fileID: 2100000, guid: b3f8df3d0ae814ba8a28760d8a358fe4, type: 2}
   materials:
     materialImportMode: 1

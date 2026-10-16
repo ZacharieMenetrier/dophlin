@@ -11,12 +11,17 @@ public static class DophlinImport
     const string AtlasPath = Root + "/Textures/tex_atlas.png";
     const string AtlasMatPath = Root + "/Materials/Atlas.mat";
     const string GrassMatPath = Root + "/Materials/Grass.mat";
+    const string WaterMatPath = Root + "/Materials/Water.mat";
     const string PlacementsPath = Root + "/Data/tree_placements.json";
+    const string FlowPath = Root + "/Textures/flow_map.png";
+    const string RipplePath = Root + "/Textures/water_ripples.png";
+    const string BlueNoisePath = Root + "/Textures/BlueNoise128.png";
 
     [System.Serializable] class Placement { public int tile; public string name; public string mesh; public float[] p; public float rz; }
     [System.Serializable] class Placements { public Placement[] items; }
-    // The values Blender's AtlasMat uses (written by the export): vertical occlusion and height tint.
-    [System.Serializable] class Shading { public float band = 8, aoHeight = 2.5f, aoMin = 0.55f, zLow, zHigh = 1, lowDark = 0.6f; }
+    // The values Blender's AtlasMat uses (written by the export): vertical occlusion and height tint;
+    // and flow.py's map: its square (Blender x, y, size), top speed and distances' ranges (shore outside, inside, fall foot).
+    [System.Serializable] class Shading { public float band = 8, aoHeight = 2.5f, aoMin = 0.55f, zLow, zHigh = 1, lowDark = 0.6f, flowMax = 1; public float[] flowRect = { 0, 0, 1 }, flowRanges = { 8, 56, 32 }; }
 
     // Blender's "Export to Unity" writes this last, with the time: when it changes, rebuild and save.
     class AutoRebuild : AssetPostprocessor
@@ -48,6 +53,16 @@ public static class DophlinImport
         var atlas = GetOrCreateMaterial(AtlasMatPath, "Dophlin/Atlas", shading);
         atlas.SetTexture("_BaseMap", AssetDatabase.LoadAssetAtPath<Texture2D>(AtlasPath));
         atlas.SetFloat("_Band", shading.band);
+        var water = GetOrCreateMaterial(WaterMatPath, "Dophlin/Water", shading);
+        water.SetTexture("_BaseMap", atlas.GetTexture("_BaseMap"));
+        water.SetFloat("_Band", shading.band);
+        SetupDataTexture(FlowPath, FilterMode.Bilinear, TextureWrapMode.Clamp);
+        SetupDataTexture(RipplePath, FilterMode.Point, TextureWrapMode.Repeat);
+        water.SetTexture("_FlowMap", AssetDatabase.LoadAssetAtPath<Texture2D>(FlowPath));
+        water.SetTexture("_RippleMap", AssetDatabase.LoadAssetAtPath<Texture2D>(RipplePath));
+        water.SetVector("_FlowRect", new Vector4(shading.flowRect[0], shading.flowRect[1], 1 / shading.flowRect[2], shading.flowMax));
+        water.SetVector("_ShoreRange", new Vector4(shading.flowRanges[0], shading.flowRanges[1], shading.flowRanges[2]));
+        water.SetTexture("_BlueNoise", AssetDatabase.LoadAssetAtPath<Texture2D>(BlueNoisePath));
         var grass = AssetDatabase.LoadAssetAtPath<Material>(GrassMatPath);
         if (!grass)
         {
@@ -58,9 +73,11 @@ public static class DophlinImport
         grass.SetShaderPassEnabled("ShadowCaster", false);                        // and never cast shadows (realtime or cached clipmap)
         grass.SetFloat("_Flat", 1);                                               // lit like characters: albedo under world shadows,
         grass.EnableKeyword("DOPHLIN_FLAT");                                      // no N·L shading or self-shadow
+        grass.SetFloat("_Cutout", 1);                                             // cards are alpha-cut by the _CutoutMap texture (R)
+        grass.EnableKeyword("DOPHLIN_CUTOUT");                                    // (assign it on Grass.mat: white = opaque)
         EditorUtility.SetDirty(grass);
         foreach (var guid in AssetDatabase.FindAssets("t:Model", new[] { Root + "/Models" }))
-            RemapMaterials(AssetDatabase.GUIDToAssetPath(guid), atlas, grass);
+            RemapMaterials(AssetDatabase.GUIDToAssetPath(guid), atlas, grass, water);
 
         var old = GameObject.Find("World");
         if (old) Object.DestroyImmediate(old);
@@ -118,7 +135,23 @@ public static class DophlinImport
         ti.SaveAndReimport();
     }
 
-    // Unlit, like the Blender materials (emission only); both share the height tint.
+    // flow.py's maps: data, not colour, uncompressed (the shore distance needs every bit). The flow map is smooth
+    // between texels; the ripples are read per texel and tile.
+    static void SetupDataTexture(string path, FilterMode filter, TextureWrapMode wrap)
+    {
+        if (AssetImporter.GetAtPath(path) is not TextureImporter ti) return;     // not baked yet
+        if (!ti.sRGBTexture && ti.filterMode == filter && ti.wrapMode == wrap && !ti.mipmapEnabled && ti.textureCompression == TextureImporterCompression.Uncompressed) return;
+        ti.sRGBTexture = false;
+        ti.filterMode = filter;
+        ti.mipmapEnabled = false;
+        ti.wrapMode = wrap;
+        ti.alphaSource = TextureImporterAlphaSource.FromInput;
+        ti.alphaIsTransparency = false;
+        ti.textureCompression = TextureImporterCompression.Uncompressed;
+        ti.SaveAndReimport();
+    }
+
+    // The world's materials (atlas, water) share the height tint.
     static Material GetOrCreateMaterial(string path, string shader, Shading shading)
     {
         var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
@@ -135,8 +168,8 @@ public static class DophlinImport
         return mat;
     }
 
-    // Blender material "Grass" is the grass; everything else (AtlasMat) gets the atlas.
-    static void RemapMaterials(string path, Material atlas, Material grass)
+    // Blender materials "Grass" and "WaterMat" get their own; everything else (AtlasMat) gets the atlas.
+    static void RemapMaterials(string path, Material atlas, Material grass, Material water)
     {
         var mi = (ModelImporter)AssetImporter.GetAtPath(path);
         bool changed = mi.materialImportMode != ModelImporterMaterialImportMode.ImportStandard;
@@ -145,7 +178,7 @@ public static class DophlinImport
         foreach (var src in AssetDatabase.LoadAllAssetsAtPath(path))
         {
             if (src is not Material m) continue;
-            var target = m.name == "Grass" ? grass : atlas;
+            var target = m.name == "Grass" ? grass : m.name == "WaterMat" ? water : atlas;
             var id = new AssetImporter.SourceAssetIdentifier(m);
             if (existing.TryGetValue(id, out var cur) && cur == target) continue;
             mi.AddRemap(id, target);

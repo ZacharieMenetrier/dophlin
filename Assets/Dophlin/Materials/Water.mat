@@ -1,0 +1,63 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: Water
+  m_Shader: {fileID: 4800000, guid: 74f42f7e05b5840f7aba5eed162974f6, type: 3}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords: []
+  m_InvalidKeywords: []
+  m_LightmapFlags: 4
+  m_EnableInstancingVariants: 0
+  m_DoubleSidedGI: 0
+  m_CustomRenderQueue: -1
+  stringTagMap: {}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _BaseMap:
+        m_Texture: {fileID: 2800000, guid: 97328ebf5f1864357a14b2721d1df77b, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _BlueNoise:
+        m_Texture: {fileID: 2800000, guid: 526dc56be2d114f58a26e7a180cff787, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _FlowMap:
+        m_Texture: {fileID: 2800000, guid: 8f71243cd9be74db0a34dfb073b8fc6f, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _RippleMap:
+        m_Texture: {fileID: 2800000, guid: e137516a96b97437b89ce9780538ded4, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Ints: []
+    m_Floats:
+    - _Band: 24
+    - _DeepDistance: 20
+    - _FallStart: 1.5
+    - _FallTerminal: 12
+    - _FastFoam: 1.5
+    - _FlowPeriod: 2
+    - _FoamWidth: 2
+    - _FootFoam: 14
+    - _LowDark: 0.6
+    - _Ripple: 0.2
+    - _Roughness: 0.06
+    - _ZHigh: 141.61
+    - _ZLow: 0
+    m_Colors:
+    - _DeepColor: {r: 0.03, g: 0.11999995, b: 0.14999998, a: 1}
+    - _FlowRect: {r: -1050, g: -1050, b: 0.00023809524, a: 3}
+    - _ShallowColor: {r: 0.12999997, g: 0.45, b: 0.41999996, a: 1}
+    - _ShoreRange: {r: 8, g: 56, b: 32, a: 0}
+  m_BuildTextureStacks: []
+  m_AllowLocking: 1

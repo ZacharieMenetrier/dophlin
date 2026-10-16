@@ -54,21 +54,21 @@ Material:
     - _AddPrecomputedVelocity: 0
     - _AlphaClip: 0
     - _AlphaToMask: 0
-    - _Band: 20
+    - _Band: 24
     - _Blend: 0
     - _BlendOp: 0
     - _Cull: 2
     - _Cutoff: 0.5
     - _DstBlend: 0
     - _DstBlendAlpha: 0
-    - _LowDark: 1
+    - _LowDark: 0.6
     - _QueueOffset: 0
     - _SampleGI: 0
     - _SrcBlend: 1
     - _SrcBlendAlpha: 1
     - _Surface: 0
     - _XRMotionVectorsPass: 1
-    - _ZHigh: 100
+    - _ZHigh: 141.61
     - _ZLow: 0
     - _ZWrite: 1
     m_Colors:

@@ -14,7 +14,7 @@ import numpy as np
 
 PROJECT = "/Users/zac/Documents/dophlin"
 A = PROJECT + "/Assets/Dophlin"
-SCRIPTS = PROJECT + "/Blender"      # world.py, mesa_generator.py, tree.py, texture_apply.py
+SCRIPTS = PROJECT + "/Blender"      # world.py, mesa_generator.py, tree.py, texture_apply.py, flow.py
 TILES = 4
 UNITY_CLI = os.path.expanduser("~/.unity/bin/unity")
 
@@ -33,7 +33,8 @@ def export_fbx(objs, path):
 # ---------- what texture_apply.py's shader reads, as data FBX carries ----------
 # Per face attributes (kind, rock, wood, leaf, foot) -> per corner:
 #   colour "UnityFlags": r wall (kind > 0.5), g rock, b wood, a leaf
-#   UV map  "UnityFoot": u = foot (object-space z where vertical occlusion starts)
+#   UV map  "UnityFoot": u = foot (object-space z where vertical occlusion starts),
+#                        v = lip (water: the water's top at a waterfall's lip, -1e4 elsewhere)
 # Added before the export, removed after: the Blender meshes are left as they were.
 FLAGS, FOOT = "UnityFlags", "UnityFoot"
 
@@ -55,8 +56,8 @@ def add_shading_data(me):
     col = me.color_attributes.new(FLAGS, 'BYTE_COLOR', 'CORNER')
     col.data.foreach_set("color", per_face[face_of_loop].ravel())
     uv = me.uv_layers.new(name=FOOT)
-    foot = face_values(me, "foot", -1e4)[face_of_loop]
-    uv.data.foreach_set("uv", np.stack([foot, np.zeros_like(foot)], 1).ravel())
+    foot, lip = face_values(me, "foot", -1e4)[face_of_loop], face_values(me, "lip", -1e4)[face_of_loop]
+    uv.data.foreach_set("uv", np.stack([foot, lip], 1).ravel())
     me.color_attributes.active_color = col
     return True
 
@@ -74,6 +75,9 @@ def shading_settings():
         i = [n.inputs[k].default_value for k in ("From Min", "From Max", "To Min", "To Max")]
         if n.interpolation_type == 'SMOOTHSTEP': s["aoHeight"], s["aoMin"] = i[1], i[2]
         else: s["zLow"], s["zHigh"], s["lowDark"] = i[0], i[1], i[2]
+    sc = bpy.context.scene                       # flow.py's map: its square (Blender x, y, size), top speed
+    if "flow_rect" in sc: s["flowRect"], s["flowMax"] = list(sc["flow_rect"]), float(sc["flow_vmax"])
+    if "flow_ranges" in sc: s["flowRanges"] = list(sc["flow_ranges"])   # and its distances' ranges
     return s
 
 
@@ -95,16 +99,16 @@ def export_world():
 
 
 def export_all():
-    # tiles: land, bridges, water, grass and the bushes (placed once)
+    # tiles: land, bridges, water, grass and the rocks (placed once)
     for t in range(1, TILES + 1):
-        bushes = [o for o in bpy.data.collections[f"Trees {t}"].objects if o.name.startswith("Bushes")]
+        rocks = [o for o in bpy.data.collections[f"Trees {t}"].objects if o.name.startswith("Rocks")]
         grass = [o for o in bpy.data.collections[f"Tile {t}"].objects if o.name.startswith("Grass")]
-        export_fbx([bpy.data.objects[f"{n} {t}"] for n in ("Mesas", "Bridges", "Water")] + grass + bushes, f"{A}/Models/Tile{t}.fbx")
+        export_fbx([bpy.data.objects[f"{n} {t}"] for n in ("Mesas", "Bridges", "Water")] + grass + rocks, f"{A}/Models/Tile{t}.fbx")
     export_fbx([bpy.data.objects["Rim Waterfall"]], f"{A}/Models/RimWaterfall.fbx")
 
     # trees: each design once, at the origin, + where its copies go
     trees = [o for t in range(1, TILES + 1) for o in bpy.data.collections[f"Trees {t}"].objects
-             if not o.name.startswith("Bushes")]
+             if not o.name.startswith("Rocks")]
     for f in os.listdir(f"{A}/Models/Trees"):            # designs from a previous run
         if f.endswith(".fbx"):
             os.remove(f"{A}/Models/Trees/{f}")
@@ -114,6 +118,9 @@ def export_all():
         export_fbx([tmp], f"{A}/Models/Trees/{tmp.name}.fbx")
         bpy.data.objects.remove(tmp)
     shutil.copy(PROJECT + "/Blender/tex_atlas.png", f"{A}/Textures/tex_atlas.png")
+    for f in ("flow_map.png", "water_ripples.png"):
+        if os.path.exists(f"{PROJECT}/Blender/{f}"):
+            shutil.copy(f"{PROJECT}/Blender/{f}", f"{A}/Textures/{f}")
     place = [{"tile": int(o.users_collection[0].name.split()[-1]), "name": o.name, "mesh": design(o.data),
               "p": list(o.location), "rz": math.degrees(o.rotation_euler.z)} for o in trees]
     json.dump(place, open(f"{A}/Data/tree_placements.json", "w"))

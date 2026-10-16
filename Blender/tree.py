@@ -39,11 +39,11 @@ GROVE_SIZE   = (5, 15)     #   this many trees per grove, each grown next to the
 TREE_GAP     = 0.05        #   A tree is kept only if it touches no wall, rock, bridge or other
                            #   tree (tested with its real shape, this share bigger); its trunk
                            #   stands on flat dry land; branches may hang over cliffs and water
-BUSH_SIZE    = (2.0, 4.5)  # bushes: one or two low boxes (about 0.7 x as tall as wide), this wide (m),
-BUSH_TREE    = 1           #   tries per tree to put one at its foot (around the groves),
-BUSH_CLIFF   = 400         #   and this many little groups of 1-3 at the foot of cliffs (times WORLD_SCALE:
-                           #   the cliffs are that much longer, the bushes keep their size);
-                           #   tested like the trees (no wall, rock, tree or other bush). One object "Bushes"
+ROCK_SIZE    = (2.0, 4.5)  # rocks: one or two low boxes (about 0.7 x as tall as wide), this wide (m),
+ROCK_TREE    = 1           #   tries per tree to put one at its foot (around the groves),
+ROCK_CLIFF   = 400         #   and this many little groups of 1-3 at the foot of cliffs (times WORLD_SCALE:
+                           #   the cliffs are that much longer, the rocks keep their size);
+                           #   tested like the trees (no wall, rock, tree or other rock). One object "Rocks"
 # ------------------------------------------
 
 
@@ -244,13 +244,13 @@ def scatter():
                 fails += 1
             else:
                 grove.append(t); fails = 0
-    # bushes: one or two low boxes each, all in one object; around the trees and at cliff feet
+    # rocks: one or two low boxes each, all in one object; around the trees and at cliff feet
     bm = bmesh.new()
-    def bush(x, y):
+    def rock(x, y):
         z = ground(x, y)
         if z is None:
             return None
-        w = rng.uniform(*BUSH_SIZE)
+        w = rng.uniform(*ROCK_SIZE)
         a = rng.uniform(0, 2 * math.pi)
         boxes = [(0.0, 0.0, w, 0.7 * w * rng.uniform(0.8, 1.2))]
         if rng.random() < 0.5:                  # a second, smaller box leaning on it
@@ -283,14 +283,14 @@ def scatter():
         rec = (x, y, reach, test)
         cells.setdefault((int(x // C), int(y // C)), []).append(rec)
         return rec
-    trees_only, bushes, at_trees = list(placed), 0, 0
+    trees_only, rocks, at_trees = list(placed), 0, 0
     for tx, ty, tr, _ in trees_only:            # at the trees' feet, around the groves
-        for _ in range(BUSH_TREE):
+        for _ in range(ROCK_TREE):
             b = rng.uniform(0, 2 * math.pi); r = tr * rng.uniform(0.6, 1.3)
-            bushes += bush(tx + r * math.cos(b), ty + r * math.sin(b)) is not None
-    at_trees = bushes
+            rocks += rock(tx + r * math.cos(b), ty + r * math.sin(b)) is not None
+    at_trees = rocks
     found, tries = 0, 0
-    cliff_groups = round(BUSH_CLIFF * WORLD_SCALE)
+    cliff_groups = round(ROCK_CLIFF * WORLD_SCALE)
     while found < cliff_groups and tries < cliff_groups * 100:    # at the foot of cliffs
         tries += 1
         x = rng.uniform(-half, half) + mesas.location.x; y = rng.uniform(-half, half) + mesas.location.y
@@ -308,17 +308,17 @@ def scatter():
             continue
         found += 1
         want = rng.randint(1, 3)
-        for _ in range(12):                     # a few tries to get the group's 1-3 bushes
-            if want and bush(x + rng.uniform(-2, 2), y + rng.uniform(-2, 2)) is not None:
-                bushes += 1; want -= 1
-    me = bpy.data.meshes.new("Bushes")
-    leaf = bm.faces.layers.int.new('leaf')          # bushes are all leaves
+        for _ in range(12):                     # a few tries to get the group's 1-3 rocks
+            if want and rock(x + rng.uniform(-2, 2), y + rng.uniform(-2, 2)) is not None:
+                rocks += 1; want -= 1
+    me = bpy.data.meshes.new("Rocks")
+    rk = bm.faces.layers.int.new('rock')            # the atlas' rock row
     for f in bm.faces:
-        f[leaf] = 1
+        f[rk] = 1
     bmesh.ops.triangulate(bm, faces=bm.faces)
     bm.to_mesh(me); bm.free()
-    trees_collection().objects.link(bpy.data.objects.new("Bushes", me))
-    print(f"Bushes: {bushes} ({at_trees} by the trees, {bushes - at_trees} at cliff feet; {len(me.polygons)} triangles).")
+    trees_collection().objects.link(bpy.data.objects.new("Rocks", me))
+    print(f"Rocks: {rocks} ({at_trees} by the trees, {rocks - at_trees} at cliff feet; {len(me.polygons)} triangles).")
     for d in info:                              # the originals (their meshes stay in use)
         bpy.data.objects.remove(d["obj"])
     print(f"Placed {len(placed)} of {TREES} trees in {groves} groves, {len(built)} designs.")
