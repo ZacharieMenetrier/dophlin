@@ -34,9 +34,9 @@ public sealed class PosePlayer : MonoBehaviour
     HumanPoseHandler handler;
     HumanPose output, from, sample;
     readonly Dictionary<MarioAction, PoseLibrary.Move> byAction = new();
-    PoseLibrary.Move current, land, jump;
+    PoseLibrary.Move current, land, jump, jumpB;
     float moveTime, fadeTime, frameTimer, landHold, lean, leanVelocity, squash, squashVelocity, lastYaw;
-    bool wasGrounded = true;
+    bool wasGrounded = true, altJump;
 
     HumanPoseHandler Handler => handler ??= new HumanPoseHandler(model.avatar, model.transform);
 
@@ -53,6 +53,7 @@ public sealed class PosePlayer : MonoBehaviour
         {
             if (m.name == "Land") land = m;
             if (m.name == "Jump") jump = m;
+            if (m.name == "Jump_B") jumpB = m;
             foreach (var a in m.actions) byAction[a] = m;
         }
         lastYaw = player.State.yaw;
@@ -71,7 +72,7 @@ public sealed class PosePlayer : MonoBehaviour
             if (land != null && Mathf.Abs(s.forwardSpeed) < 2f && s.action == MarioAction.Walk) landHold = land.Duration;
             squashVelocity -= squashOnLand * Omega(squashFrequency);
         }
-        if (!s.Grounded && wasGrounded && s.verticalSpeed > 0f) squashVelocity += stretchOnJump * Omega(squashFrequency);
+        if (!s.Grounded && wasGrounded && s.verticalSpeed > 0f) { squashVelocity += stretchOnJump * Omega(squashFrequency); altJump = !altJump; }
         wasGrounded = s.Grounded;
         landHold = s.Grounded && s.forwardSpeed < 2f ? landHold - dt : 0f;
 
@@ -88,7 +89,7 @@ public sealed class PosePlayer : MonoBehaviour
         if (current != null)
         {
             // The jump move holds its first key until the peak, so the take-off pose lasts the whole rise.
-            if (current != jump || s.verticalSpeed <= 0f) moveTime += dt * (current.speedReference > 0f ? Mathf.Abs(s.forwardSpeed) / current.speedReference : 1f);
+            if ((current != jump && current != jumpB) || s.verticalSpeed <= 0f) moveTime += dt * (current.speedReference > 0f ? Mathf.Abs(s.forwardSpeed) / current.speedReference : 1f);
             fadeTime += dt;
             frameTimer += dt;
             if (frameRate <= 0f || frameTimer >= 1f / frameRate)
@@ -102,8 +103,12 @@ public sealed class PosePlayer : MonoBehaviour
         Procedural(s, dt);
     }
 
-    PoseLibrary.Move Pick(MotorState s) =>
-        byAction.TryGetValue(s.action, out var m) ? m : byAction.GetValueOrDefault(s.Grounded ? MarioAction.Idle : MarioAction.Fall);
+    // Successive take-offs alternate between the Jump move and Jump_B, when there is one.
+    PoseLibrary.Move Pick(MotorState s)
+    {
+        var m = byAction.TryGetValue(s.action, out var a) ? a : byAction.GetValueOrDefault(s.Grounded ? MarioAction.Idle : MarioAction.Fall);
+        return m == jump && altJump && jumpB != null ? jumpB : m;
+    }
 
     // Pose at time t of a move: each key lasts its time, eased (or held, when stepped) towards the next one.
     void Sample(PoseLibrary.Move m, float t, ref HumanPose result)
@@ -144,7 +149,7 @@ public sealed class PosePlayer : MonoBehaviour
         {
             MarioAction.TripleJump => Quaternion.Euler(360f * Mathf.SmoothStep(0f, 1f, t / tripleJumpSpin), 0f, 0f),
             MarioAction.Backflip => Quaternion.Euler(-360f * Mathf.SmoothStep(0f, 1f, t / backflipSpin), 0f, 0f),
-            MarioAction.SideFlip => Quaternion.Euler(0f, 0f, 360f * Mathf.SmoothStep(0f, 1f, t / sideFlipSpin)),
+            MarioAction.SideFlip => Quaternion.Euler(360f * Mathf.SmoothStep(0f, 1f, t / sideFlipSpin), 0f, 0f),
             MarioAction.GroundPound => Quaternion.Euler(360f * Mathf.SmoothStep(0f, 1f, t / player.settings.poundHangTime), 0f, 0f),
             _ => Quaternion.identity,
         };

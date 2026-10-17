@@ -5,12 +5,12 @@
 #   All around the grid, the outer lakes spill over the edge: one waterfall per side
 #   ("Rim Waterfall"), like the others (as thick as the water, curling over the lip in 6
 #   vertices), plunging down the whole cube; mitred at the corners (one closed ring). Made
-#   first, so texture_apply.py textures it like the tiles' water. Then tunnels.py digs the tunnels
-#   through the whole cube ("Tunnels 1", ... in each tile's collection) and flow.py bakes where all
-#   the water goes, over the whole grid.
+#   first, so texture_apply.py textures it like the tiles' water. Then flow.py bakes where all
+#   the water goes, over the whole grid. (tunnels.py, which dug tunnels through the whole cube, is
+#   set aside for now: not run.)
 #   Running it again replaces the tiles.
 #   Fast: the tiles are made all at once, each in its own background Blender (on a copy of this file), then
-#   appended here in order; flow.py runs in another one while tunnels.py runs here (it only reads the water).
+#   appended here in order; flow.py runs in another one meanwhile.
 # Usage: Run Script in Blender (the other scripts must be in FOLDER).
 
 import bpy, bmesh, math, re, os, sys, json, shutil, subprocess, tempfile, time
@@ -216,7 +216,6 @@ def world():
         finish(p)
     append_tiles(tmp, tiles, rim)
     bpy.context.view_layer.active_layer_collection = bpy.context.view_layer.layer_collection
-    run("tunnels.py")
     finish(flow)
     for k, v in json.load(open(f"{tmp}/flow.json")).items():
         scene[k] = v

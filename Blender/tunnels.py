@@ -21,7 +21,8 @@
 #      blocks on top (`rock` = 1).
 #   4. "Tunnels n" per tile (normals inward, textured like texture_apply.py); each "Mesas n" loses its
 #      side walls between tiles and gets its doorways and openings cut (boolean), sewn to the tunnels.
-# Usage: run by world.py (the tiles must exist: it cuts their Mesas).
+# Usage: unused for now (world.py no longer runs it). It was run by world.py after append_tiles,
+#   with the scene collection active: run("tunnels.py") (the tiles must exist: it cuts their Mesas).
 
 import bpy, bmesh, math, random, heapq, re
 import numpy as np

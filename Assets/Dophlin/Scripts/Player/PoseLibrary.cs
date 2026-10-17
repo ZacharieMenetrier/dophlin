@@ -28,7 +28,7 @@ public sealed class PoseLibrary : ScriptableObject
     public sealed class Move
     {
         public string name;
-        [Tooltip("Motor actions this move plays for. A move named Land plays on touchdown at low speed; one named Jump holds its first key until the peak.")]
+        [Tooltip("Motor actions this move plays for. A move named Land plays on touchdown at low speed; one named Jump (and Jump_B, alternated with it on each take-off) holds its first key until the peak.")]
         public MarioAction[] actions;
         public Key[] keys;
         public bool loop;
