@@ -3,23 +3,22 @@
 #   world's square. The current is potential flow: summit lakes are springs (face attribute `spring`, from
 #   mesa_generator.py), the world's edge drains (the Rim Waterfall) and a basin with no way out seeps away
 #   at its lowest level. So it follows the channels, runs fast where they're narrow and slow where they're
-#   wide, and passes over the falls' lips (their curl is rasterized too) into the water below.
+#   wide, and passes over the falls into the water below (the tops of the waterfall slabs, "Waterfalls 1", ...,
+#   are rasterized too: they bridge each lake's mouth to the hole cut in the water below).
 #   Curl-noise eddies (Bridson et al., SIGGRAPH 2007), faded out at the shores so they slide along them,
 #   keep still lakes moving.
 #   Saved as Assets/Dophlin/Textures/flow_map.png: RG the flow along Blender x, y, encoded as 0.5 + 0.5 * dir * sqrt(|v| / vmax)
 #   (finer steps for slow water); B the signed distance to the nearest shore (water side positive), A the
-#   distance to the nearest waterfall's foot, both exact to the mesh's edges so they stay sharp between texels.
+#   distance to the nearest waterfall's lip (its slab top's outline), both exact to the mesh's edges so they stay sharp between texels.
 #   The square, vmax and the distances' ranges go on the scene (flow_rect, flow_vmax, flow_ranges) for the export.
 #   Also bakes the water's ripples (Assets/Dophlin/Textures/water_ripples.png), which don't depend on the world: a tiling
-#   height field of RIPPLE_TILE m, RIPPLE_PX texels a side (the atlas' texel size), as RG its slope along
+#   height field of RIPPLE_TILE m, RIPPLE_PX texels a side, as RG its slope along
 #   Blender x, y (0.5 + 0.5 * slope / max slope) and B its height.
 # Usage: Run Script in Blender after world.py (it runs it by itself).
 
 import bpy, bmesh, re, math
 import numpy as np
 from collections import deque
-from mathutils import Vector
-from mathutils.bvhtree import BVHTree
 
 SEED        = 1
 SIZE        = 1024          # texels per side of the map (~4 m each on a 2x2 world)
@@ -31,9 +30,9 @@ EDDY_SHORE  = 24.0          # m: they fade out this close to a shore
 MAX_ITER    = 6000          # conjugate gradient iterations, at most
 SHORE_OUT   = 8.0           # m: the shore distance is stored from this far outside the water
 SHORE_REACH = 56.0          #   to this far inside it (B: 0.25 m steps; beyond, the water is deep)
-FOOT_REACH  = 32.0          # m: the distance to a fall's foot, up to this far (A)
+LIP_REACH   = 32.0          # m: the distance to a fall's lip, up to this far (A)
 RIPPLE_TILE = 16.0          # m: the ripples repeat every this many metres,
-RIPPLE_PX   = 128           #   in this many texels (the atlas' 32 texels per 4 m)
+RIPPLE_PX   = 128           #   in this many texels (8 per metre)
 RIPPLE_WAVES = 28           # sine waves summed into the ripples,
 RIPPLE_CYCLES = (3, 12)     #   each repeating this many times per tile (1.3 to 5 m long)
 PATH        = "/Users/zac/Documents/dophlin/Assets/Dophlin/Textures/flow_map.png"
@@ -42,6 +41,9 @@ RIPPLE_PATH = "/Users/zac/Documents/dophlin/Assets/Dophlin/Textures/water_ripple
 
 def water_objects():
     return [o for o in bpy.data.objects if o.type == 'MESH' and re.fullmatch(r"Water( \d+)?", o.name)]
+
+def fall_objects():
+    return [o for o in bpy.data.objects if o.type == 'MESH' and re.fullmatch(r"Waterfalls( \d+)?", o.name)]
 
 def triangles(o):
     """World-space triangles (n, 3, 3) of an object and the `spring` value of each."""
@@ -167,43 +169,26 @@ def eddies(wet, x0, y0, h):
     s = EDDY_SPEED / max(speed.max(), 1e-9)
     return vx * s, vy * s
 
-def edges(objs):
+def edges(objs, falls):
     """The water's edges, as Blender (x, y) segments: shores, where its surface meets a side wall, and
-    falls' feet, where the surface below a fall is cut open. Open edges the water goes on past (the
-    tiles' seams, the world's edge into the Rim Waterfall, a lake's mouth into its fall) aren't feet:
-    a little way out from them there's water just below."""
-    meshes = []
-    for o in objs + [o for o in bpy.data.objects if o.name == "Rim Waterfall"]:
+    lips, the outlines of the falls' slab tops (the lake's mouth and the slab's rim)."""
+    shore, lips = [], []
+    for o in objs:
         bm = bmesh.new(); bm.from_mesh(o.data); bm.transform(o.matrix_world); bm.normal_update()
-        meshes.append(bm)
-    co = [v.co.copy() for bm in meshes for v in bm.verts]
-    offset = np.cumsum([0] + [len(bm.verts) for bm in meshes])
-    tree = BVHTree.FromPolygons(co, [[v.index + offset[k] for v in f.verts] for k, bm in enumerate(meshes) for f in bm.faces])
-    shore, feet = [], []
-    for bm in meshes[:len(objs)]:
         lip = bm.faces.layers.float.get("lip")
         fall = lambda f: lip is not None and f[lip] > -1e3
-        surface = lambda f: f.normal.z > 0.05 and not fall(f)
         for e in bm.edges:
             fs = e.link_faces
-            up = [f for f in fs if surface(f)]
-            if len(up) != 1:
-                continue
-            a, b = e.verts[0].co, e.verts[1].co
-            seg = (a.x, a.y, b.x, b.y)
-            if any(abs(f.normal.z) < 0.5 and not fall(f) for f in fs):
-                shore.append(seg); continue
-            if len(fs) > 1:
-                continue
-            m, c = (a + b) / 2, up[0].calc_center_median()
-            out = Vector((b.y - a.y, a.x - b.x, 0)).normalized()
-            if out.dot(m - c) < 0:
-                out = -out
-            hit = tree.ray_cast(m + out * 0.5 + Vector((0, 0, 0.5)), Vector((0, 0, -1)), 2.5)
-            if hit[0] is None:
-                feet.append(seg)
-    for bm in meshes: bm.free()
-    return np.array(shore).reshape(-1, 4), np.array(feet).reshape(-1, 4)
+            if sum(f.normal.z > 0.05 and not fall(f) for f in fs) == 1 and any(abs(f.normal.z) < 0.5 and not fall(f) for f in fs):
+                a, b = e.verts[0].co, e.verts[1].co
+                shore.append((a.x, a.y, b.x, b.y))
+        bm.free()
+    for o in falls:
+        for f in o.data.polygons:
+            if f.normal.z > 0.5:
+                p = [o.matrix_world @ o.data.vertices[i].co for i in f.vertices]
+                lips += [(a.x, a.y, b.x, b.y) for a, b in zip(p, p[1:] + p[:1])]
+    return np.array(shore).reshape(-1, 4), np.array(lips).reshape(-1, 4)
 
 def distance(segs, x0, y0, h, reach):
     """Per cell, the distance from its centre to the nearest segment, up to reach."""
@@ -257,7 +242,8 @@ def bake():
     hi = np.max([np.max([o.matrix_world @ v.co for v in o.data.vertices], 0) for o in objs], 0)
     x0, y0, size = lo[0], lo[1], max(hi[0] - lo[0], hi[1] - lo[1])
     h = size / SIZE
-    wet, z, spring = rasterize(objs, x0, y0, h)
+    falls = fall_objects()
+    wet, z, spring = rasterize(objs + falls, x0, y0, h)
     cells, nb = neighbours(wet)
     n = len(cells)
     p = solve(nb, n, sources(nb, n, z.ravel()[cells], spring.ravel()[cells]))
@@ -270,18 +256,18 @@ def bake():
     vx, vy, v = vx * k, vy * k, v * k
     vmax = float(v.max()) or 1.0
     e = np.sqrt(v / vmax) / np.maximum(v, 1e-12)
-    shore, feet = edges(objs)
+    shore, lips = edges(objs, falls)
     ds = distance(shore, x0, y0, h, max(SHORE_OUT, SHORE_REACH)) * np.where(wet, 1, -1)
-    df = distance(feet, x0, y0, h, FOOT_REACH)
+    dl = distance(lips, x0, y0, h, LIP_REACH)
     rgba = np.stack([0.5 + 0.5 * vx * e, 0.5 + 0.5 * vy * e,
-                     np.clip((ds + SHORE_OUT) / (SHORE_OUT + SHORE_REACH), 0, 1), df / FOOT_REACH], -1)
+                     np.clip((ds + SHORE_OUT) / (SHORE_OUT + SHORE_REACH), 0, 1), dl / LIP_REACH], -1)
     save(rgba, SIZE, PATH, "Flow Map")
     ripples()
     sc = bpy.context.scene
     sc["flow_rect"], sc["flow_vmax"] = [float(x0), float(y0), float(size)], vmax
-    sc["flow_ranges"] = [SHORE_OUT, SHORE_REACH, FOOT_REACH]
+    sc["flow_ranges"] = [SHORE_OUT, SHORE_REACH, LIP_REACH]
     print(f"Flow: {n} wet texels of {h:.2f} m, {int(spring.sum())} springs, fastest {vmax:.2f} m/s, "
-          f"{len(shore)} shore and {len(feet)} fall foot edges -> {PATH}")
+          f"{len(shore)} shore and {len(lips)} fall lip edges -> {PATH}")
 
 
 if __name__ == "__main__":

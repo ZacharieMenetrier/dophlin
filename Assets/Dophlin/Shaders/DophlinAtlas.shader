@@ -1,5 +1,5 @@
 // Port of AtlasMat (Blender/texture_apply.py): picks a 32 px tile of the 4x7 atlas per 4 m square.
-// Rows from the top: ground, cliff strata A, B (by world height), water (Dophlin/Water), rocks, tree wood, leaves.
+// Rows from the top: ground, cliff strata A, B (by world height), unused (was water), rocks, tree wood, leaves.
 // Per-face data comes from Blender's export (dophlin_unity_export.py):
 //   vertex colour: r wall, g rock, b wood, a leaf.
 // Lit per texel (TexelLighting.hlsl): sun and shadows are sampled at the centre of each 32 px tile texel.
@@ -11,9 +11,6 @@ Shader "Dophlin/Atlas"
     {
         [NoScaleOffset] _BaseMap ("Atlas", 2D) = "white" {}
         _Band ("Stratum height (m)", Float) = 8
-        _ZLow ("Ground height", Float) = 0
-        _ZHigh ("Highest top", Float) = 42.92
-        _LowDark ("Brightness at the ground", Range(0, 1)) = 0.6
     }
     SubShader
     {
@@ -33,7 +30,7 @@ Shader "Dophlin/Atlas"
 
             TEXTURE2D(_BaseMap); SAMPLER(sampler_point_clamp);
             CBUFFER_START(UnityPerMaterial)
-                float _Band, _ZLow, _ZHigh, _LowDark;
+                float _Band;
             CBUFFER_END
 
             #define COLS 4.0
@@ -101,11 +98,10 @@ Shader "Dophlin/Atlas"
             #if DOPHLIN_UNLIT
                 return half4(c.rgb * UnlitLight(), 1);
             #else
-                float tint = lerp(_LowDark, 1, saturate((i.positionWS.y - _ZLow) / max(_ZHigh - _ZLow, 1e-3)));
                 float3 texelWS = SnapToTexel(i.positionWS, i.uv, TEXELS);
                 half3 normalWS = normalize(i.normalWS);
                 half3 light = TexelLighting(texelWS, normalWS, BlobShadowAt(texelWS, normalWS));
-                return half4(c.rgb * tint * light, 1);
+                return half4(c.rgb * light, 1);
             #endif
             }
             ENDHLSL

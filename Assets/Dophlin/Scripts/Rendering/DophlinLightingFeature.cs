@@ -5,7 +5,7 @@ using UnityEngine.Rendering.Universal;
 
 // Global lighting switches for the Dophlin shaders (Atlas, Lit).
 //   Unlit: surfaces show their albedo under the sun's colour dimmed by the atmosphere (raw albedo without the physical
-//   sky): no N·L, no shadows, no ambient, no baked occlusion or height tint. The sky, the height fog (its volumetric
+//   sky): no N·L, no shadows, no ambient. The sky, the height fog (its volumetric
 //   shadows included), the aerial perspective and the clouds are unchanged. URP's realtime shadow map is skipped.
 // The DOPHLIN_UNLIT keyword is turned on at the start of each camera and off at its end, so a camera rendered
 // without this feature (or with it inactive) always gets the lit shaders.

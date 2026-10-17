@@ -1,5 +1,13 @@
 {
   "dependencies": {
+    "com.tuatmcc.unityjoycon": {
+      "version": "file:com.tuatmcc.unityjoycon",
+      "depth": 0,
+      "source": "embedded",
+      "dependencies": {
+        "com.unity.inputsystem": "1.14.2"
+      }
+    },
     "com.unity.ai.navigation": {
       "version": "2.0.12",
       "depth": 0,

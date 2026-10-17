@@ -23,10 +23,6 @@ Material:
   m_SavedProperties:
     serializedVersion: 3
     m_TexEnvs:
-    - _BaseMap:
-        m_Texture: {fileID: 2800000, guid: 97328ebf5f1864357a14b2721d1df77b, type: 3}
-        m_Scale: {x: 1, y: 1}
-        m_Offset: {x: 0, y: 0}
     - _BlueNoise:
         m_Texture: {fileID: 2800000, guid: 526dc56be2d114f58a26e7a180cff787, type: 3}
         m_Scale: {x: 1, y: 1}
@@ -41,23 +37,53 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _Band: 24
+    - _Crest: 3.52
+    - _Curl: 8.4
+    - _DashRate: 3
     - _DeepDistance: 20
+    - _FallRamp: 30
     - _FallStart: 1.5
-    - _FallTerminal: 12
+    - _FallTerminal: 100
     - _FastFoam: 1.5
     - _FlowPeriod: 2
     - _FoamWidth: 2
     - _FootFoam: 14
+    - _GlowStrength: 0.5
+    - _LipBlend: 12.6
+    - _LipFoam: 8
     - _LowDark: 0.6
+    - _MaxFoam: 0.55
     - _Ripple: 0.2
     - _Roughness: 0.06
+    - _StrandWidth: 2
+    - _VolumeStep: 0.9
     - _ZHigh: 134.57
     - _ZLow: 0
     m_Colors:
-    - _DeepColor: {r: 0.03, g: 0.11999995, b: 0.14999998, a: 1}
+    - _Aeration: {r: 0.06, g: 0.3, b: 20, a: 0}
+    - _Churn: {r: 0.72, g: 8.18, b: 19.56, a: 9.12}
+    - _DeepColor: {r: 0.08235294, g: 0.4, b: 0.5019608, a: 1}
+    - _FallBody: {r: 0.04, g: 0.35999998, b: 0.33999997, a: 1}
+    - _FallBottom: {r: 0.08235294, g: 0.4, b: 0.5019608, a: 1}
+    - _FallClear: {r: 0.15999997, g: 0.6, b: 0.54999995, a: 1}
+    - _FallCore: {r: 0.02, g: 0.09999997, b: 0.19999996, a: 1}
+    - _FallDeep: {r: 0.02, g: 0.16999996, b: 0.16999996, a: 1}
+    - _FallFoam: {r: 0.93, g: 0.97999996, b: 0.96, a: 1}
+    - _FallGlow: {r: 0.09999997, g: 0.75, b: 1, a: 1}
+    - _FallLight: {r: 0.54999995, g: 0.86, b: 0.8, a: 1}
+    - _FallLines: {r: 0.88, g: 1, b: 1, a: 1}
+    - _FallShade: {r: 0.55, g: 0.1, b: 0.6, a: 0.015}
+    - _FallTop: {r: 0.07999996, g: 0.39999998, b: 0.5, a: 1}
     - _FlowRect: {r: -1050, g: -1050, b: 0.00023809524, a: 3}
-    - _ShallowColor: {r: 0.12999997, g: 0.45, b: 0.41999996, a: 1}
+    - _Glint: {r: 0.003, g: 4, b: 0.6, a: 3}
+    - _GlowColor: {r: 0.11999995, g: 0.95, b: 0.78, a: 1}
+    - _GlowShape: {r: 0.6, g: 4, b: 25, a: 0.3}
+    - _Lines: {r: 0.7, g: 1.2, b: 3, a: 0.07}
+    - _Rings: {r: 3, g: 1.5, b: 0.35, a: 0}
+    - _Rope: {r: 1, g: 0.5, b: 1, a: 8}
+    - _RopeWave: {r: 0, g: 0, b: 1, a: 8.36}
+    - _ShallowColor: {r: 0.19607843, g: 0.78039217, b: 0.9490196, a: 1}
     - _ShoreRange: {r: 8, g: 56, b: 32, a: 0}
+    - _Surge: {r: 0.15, g: 5, b: 0, a: 0}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

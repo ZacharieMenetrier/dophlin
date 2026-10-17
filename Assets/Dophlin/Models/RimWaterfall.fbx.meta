@@ -18,7 +18,7 @@ ModelImporter:
       type: UnityEngine:Material
       assembly: UnityEngine.CoreModule
       name: W
-    second: {instanceID: 0}
+    second: {fileID: 2100000, guid: 61eb42ca68106462f9aff31b2b917f26, type: 2}
   - first:
       type: UnityEngine:Material
       assembly: UnityEngine.CoreModule

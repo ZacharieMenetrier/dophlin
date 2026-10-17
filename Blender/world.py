@@ -5,12 +5,15 @@
 #   All around the grid, the outer lakes spill over the edge: one waterfall per side
 #   ("Rim Waterfall"), like the others (as thick as the water, curling over the lip in 6
 #   vertices), plunging down the whole cube; mitred at the corners (one closed ring). Made
-#   first, so texture_apply.py textures it like the tiles' water. Then flow.py bakes where all
+#   first, so texture_apply.py textures it like the tiles' water. Then tunnels.py digs the tunnels
+#   through the whole cube ("Tunnels 1", ... in each tile's collection) and flow.py bakes where all
 #   the water goes, over the whole grid.
 #   Running it again replaces the tiles.
+#   Fast: the tiles are made all at once, each in its own background Blender (on a copy of this file), then
+#   appended here in order; flow.py runs in another one while tunnels.py runs here (it only reads the water).
 # Usage: Run Script in Blender (the other scripts must be in FOLDER).
 
-import bpy, bmesh, math, re
+import bpy, bmesh, math, re, os, sys, json, shutil, subprocess, tempfile, time
 import numpy as np
 from mathutils import Vector
 
@@ -59,7 +62,7 @@ def clear():
     for col in [c for c in bpy.data.collections if re.fullmatch(r"(Tile|Trees) \d+|Trees", c.name)]:
         remove(list(col.objects))
         bpy.data.collections.remove(col)
-    remove([o for o in bpy.data.objects if o.name in ("Mesas", "Bridges", "Water", "Grass", "Rim Waterfall")])
+    remove([o for o in bpy.data.objects if o.name in ("Mesas", "Bridges", "Water", "Waterfalls", "Grass", "Rim Waterfall")])
 
 
 def rim_waterfall(size):
@@ -86,6 +89,7 @@ def rim_waterfall(size):
     me = bpy.data.meshes.new("Rim Waterfall")
     me.from_pydata(verts, [], faces)
     me.attributes.new("lip", 'FLOAT', 'FACE').data.foreach_set('value', [lip + deep] * len(faces))   # as mesa_generator's falls
+    me.attributes.new("base", 'FLOAT', 'FACE').data.foreach_set('value', [bottom] * len(faces))
     bm = bmesh.new(); bm.from_mesh(me)
     bmesh.ops.triangulate(bm, faces=bm.faces)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
@@ -95,37 +99,133 @@ def rim_waterfall(size):
     return o
 
 
+def blender(blend, log, job, *args):
+    """A background Blender on `blend` running a job of this script (tile_job, flow_job), its output in `log`."""
+    with open(log, "w") as f:
+        p = subprocess.Popen([bpy.app.binary_path, "-b", "--factory-startup", blend, "--python-exit-code", "1",
+                              "--python", FOLDER + "world.py", "--", "--dophlin-job", job, *map(str, args)],
+                             stdout=f, stderr=subprocess.STDOUT)
+    p.log = log
+    return p
+
+
+def finish(p):
+    """Wait for a background Blender and print its output."""
+    p.wait()
+    print(open(p.log).read())
+    if p.returncode:
+        raise RuntimeError(f"Background Blender failed, see {p.log}")
+
+
+def tile_job(out, n, seed):
+    """Tile n, alone in a background Blender: mesa_generator.py, tree.py and texture_apply.py with its
+    seed at its place, its objects numbered; its collection and the (textured) Rim Waterfall saved to out,
+    its water and falls to water{n}.blend as soon as they're made."""
+    n, seed = int(n), int(seed)
+    size = setting("mesa_generator.py", "AREA") * WORLD_SCALE
+    scene = bpy.context.scene
+    tile = bpy.data.collections.new(f"Tile {n}")
+    scene.collection.children.link(tile)
+    bpy.context.view_layer.active_layer_collection = layer_collection(bpy.context.view_layer.layer_collection, tile)
+    scene.cursor.location = Vector(((n - 1) % GRID[0] * size, (n - 1) // GRID[0] * size, 0))
+    print(f"--- Tile {n}: seed {seed} at {tuple(scene.cursor.location)}")
+    run("mesa_generator.py", SEED=seed, WORLD_SCALE=WORLD_SCALE)
+    water = {o for o in map(bpy.data.objects.get, ("Water", "Waterfalls")) if o}   # final already: flow.py can start
+    bpy.data.libraries.write(out + ".water", water); os.replace(out + ".water", f"{os.path.dirname(out)}/water{n}.blend")
+    run("tree.py", SEED=seed, PLACE_SEED=seed, WORLD_SCALE=WORLD_SCALE)
+    run("texture_apply.py", WORLD_SCALE=WORLD_SCALE)
+    for name in ("Mesas", "Bridges", "Water", "Waterfalls", "Grass"):
+        o = bpy.data.objects.get(name)
+        if o:
+            o.name = o.data.name = f"{name} {n}"
+    trees = bpy.data.collections.get("Trees")
+    if trees:
+        scene.collection.children.unlink(trees)
+        tile.children.link(trees)
+        trees.name = f"Trees {n}"
+    bpy.data.libraries.write(out, {tile, bpy.data.objects["Rim Waterfall"]})
+
+
+def flow_job(tmp, tiles):
+    """flow.py alone in a background Blender, on the tiles' water and falls (numbered as in the tiles);
+    the scene values it sets saved to flow.json."""
+    for n in range(1, int(tiles) + 1):
+        with bpy.data.libraries.load(f"{tmp}/water{n}.blend") as (src, dst):
+            dst.objects = src.objects
+        for o in dst.objects:
+            o.name = f"{o.name} {n}"
+            bpy.context.scene.collection.objects.link(o)
+    bpy.context.view_layer.update()
+    run("flow.py")
+    sc = bpy.context.scene
+    json.dump({k: sc[k].to_list() if hasattr(sc[k], "to_list") else sc[k] for k in ("flow_rect", "flow_vmax", "flow_ranges")},
+              open(f"{tmp}/flow.json", "w"))
+
+
+def append_tiles(tmp, tiles, rim):
+    """The tiles' collections, appended in order (clashing names, the trees', get Blender's next free
+    number), and the textured Rim Waterfall. Each tile brought its own copy of the materials and images: merged into one
+    each, the materials as the last tile left them (texture_apply.py rebuilds them every tile)."""
+    kinds = ("materials", "images")
+    groups = {k: {} for k in kinds}
+    for d in (d for k in kinds for d in getattr(bpy.data, k)):
+        groups[d.id_type.lower() + "s"].setdefault(re.sub(r"\.\d{3,}$", "", d.name), []).append(d)
+    for n in range(1, tiles + 1):
+        old = {k: set(getattr(bpy.data, k)) for k in kinds}
+        with bpy.data.libraries.load(f"{tmp}/tile{n}.blend") as (src, dst):
+            dst.collections, dst.objects = [f"Tile {n}"], ["Rim Waterfall"]
+        bpy.context.scene.collection.children.link(dst.collections[0])
+        new_rim = dst.objects[0]
+        if n == tiles:
+            rim.data, new_rim.data = new_rim.data, rim.data
+        me = new_rim.data
+        bpy.data.objects.remove(new_rim); bpy.data.meshes.remove(me)
+        for k in kinds:
+            for d in getattr(bpy.data, k):
+                if d not in old[k]:
+                    groups[k].setdefault(re.sub(r"\.\d{3,}$", "", d.name), []).append(d)
+    rim.data.name = "Rim Waterfall"
+    for k in kinds:
+        for base, ds in groups[k].items():
+            keep = ds[-1] if k == "materials" else ds[0]
+            for d in ds:
+                if d != keep:
+                    d.user_remap(keep); getattr(bpy.data, k).remove(d)
+            keep.name = base
+    bpy.context.view_layer.update()             # the appended objects' world matrices (not saved in files)
+
+
 def world():
     clear()
     size = setting("mesa_generator.py", "AREA") * WORLD_SCALE
     scene = bpy.context.scene
-    cursor = scene.cursor.location.copy()
-    rim_waterfall(size)
-    for t in range(GRID[0] * GRID[1]):
-        n = t + 1
-        seed = SEEDS[t % len(SEEDS)] if SEEDS else n
-        i, j = t % GRID[0], t // GRID[0]
-        tile = bpy.data.collections.new(f"Tile {n}")
-        scene.collection.children.link(tile)
-        bpy.context.view_layer.active_layer_collection = layer_collection(bpy.context.view_layer.layer_collection, tile)
-        scene.cursor.location = Vector((i * size, j * size, 0))
-        print(f"--- Tile {n}: seed {seed} at {tuple(scene.cursor.location)}")
-        run("mesa_generator.py", SEED=seed, WORLD_SCALE=WORLD_SCALE)
-        run("tree.py", SEED=seed, PLACE_SEED=seed, WORLD_SCALE=WORLD_SCALE)
-        run("texture_apply.py", WORLD_SCALE=WORLD_SCALE)
-        for name in ("Mesas", "Bridges", "Water", "Grass"):
-            o = bpy.data.objects.get(name)
-            if o:
-                o.name = o.data.name = f"{name} {n}"
-        trees = bpy.data.collections.get("Trees")
-        if trees:
-            scene.collection.children.unlink(trees)
-            tile.children.link(trees)
-            trees.name = f"Trees {n}"
-    scene.cursor.location = cursor
+    rim = rim_waterfall(size)
+    tmp = tempfile.mkdtemp(prefix="dophlin_world_")
+    base = f"{tmp}/base.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=base, copy=True, check_existing=False)
+    tiles, running = GRID[0] * GRID[1], []
+    for n in range(1, tiles + 1):
+        if len(running) >= (os.cpu_count() or 4):
+            finish(running.pop(0))
+        running.append(blender(base, f"{tmp}/tile{n}.log", "tile", f"{tmp}/tile{n}.blend", n, SEEDS[(n - 1) % len(SEEDS)] if SEEDS else n))
+    while not all(os.path.exists(f"{tmp}/water{n}.blend") for n in range(1, tiles + 1)) and \
+            all(p.poll() is None for p in running):  # (a tile that stopped: finish() says why)
+        time.sleep(0.05)
+    flow = blender(base, f"{tmp}/flow.log", "flow", tmp, tiles)
+    for p in running:
+        finish(p)
+    append_tiles(tmp, tiles, rim)
     bpy.context.view_layer.active_layer_collection = bpy.context.view_layer.layer_collection
-    run("flow.py")
+    run("tunnels.py")
+    finish(flow)
+    for k, v in json.load(open(f"{tmp}/flow.json")).items():
+        scene[k] = v
+    shutil.rmtree(tmp)
 
 
 if __name__ == "__main__":
-    world()
+    if "--dophlin-job" in sys.argv:            # a background Blender started by world()
+        job, *args = sys.argv[sys.argv.index("--dophlin-job") + 1:]
+        {"tile": tile_job, "flow": flow_job}[job](*args)
+    else:
+        world()

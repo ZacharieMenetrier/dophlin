@@ -66,11 +66,18 @@ public sealed class OrbitCamera : MonoBehaviour
         transform.SetPositionAndRotation(Unobstructed(shoulder, shoulder - rotation * Vector3.forward * distance), rotation);
     }
 
-    // The point on the way from `from` to `to` where geometry stops the camera sphere.
+    // The point on the way from `from` to `to` where geometry stops the camera sphere. The player's own colliders are
+    // skipped: they only sync to its interpolated transform on physics steps, so hitting them flickers the distance.
     Vector3 Unobstructed(Vector3 from, Vector3 to)
     {
         Vector3 ray = to - from;
-        return Physics.SphereCast(from, collisionRadius, ray.normalized, out RaycastHit hit, ray.magnitude, collisionMask, QueryTriggerInteraction.Ignore)
-            ? from + ray.normalized * hit.distance : to;
+        float d = ray.magnitude;
+        int n = Physics.SphereCastNonAlloc(from, collisionRadius, ray / d, hits, d, collisionMask, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < n; i++)
+            // Colliders the sphere starts inside report distance 0; SphereCast ignored them, keep doing so.
+            if (hits[i].distance > 0f && !hits[i].collider.transform.IsChildOf(target)) d = Mathf.Min(d, hits[i].distance);
+        return from + ray.normalized * d;
     }
+
+    readonly RaycastHit[] hits = new RaycastHit[16];
 }

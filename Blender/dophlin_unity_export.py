@@ -31,12 +31,12 @@ def export_fbx(objs, path):
 
 
 # ---------- what texture_apply.py's shader reads, as data FBX carries ----------
-# Per face attributes (kind, rock, wood, leaf, foot) -> per corner:
+# Per face attributes (kind, rock, wood, leaf, lip, base) -> per corner:
 #   colour "UnityFlags": r wall (kind > 0.5), g rock, b wood, a leaf
-#   UV map  "UnityFoot": u = foot (object-space z where vertical occlusion starts),
-#                        v = lip (water: the water's top at a waterfall's lip, -1e4 elsewhere)
+#   UV map  "UnityLip": u = lip (water: the water's top at a waterfall's lip, -1e4 elsewhere),
+#                     v = base (water: the water's top where a waterfall lands)
 # Added before the export, removed after: the Blender meshes are left as they were.
-FLAGS, FOOT = "UnityFlags", "UnityFoot"
+FLAGS, LIP = "UnityFlags", "UnityLip"
 
 def face_values(me, name, default):
     a = me.attributes.get(name)
@@ -55,26 +55,22 @@ def add_shading_data(me):
     face_of_loop = np.repeat(np.arange(n), totals)
     col = me.color_attributes.new(FLAGS, 'BYTE_COLOR', 'CORNER')
     col.data.foreach_set("color", per_face[face_of_loop].ravel())
-    uv = me.uv_layers.new(name=FOOT)
-    foot, lip = face_values(me, "foot", -1e4)[face_of_loop], face_values(me, "lip", -1e4)[face_of_loop]
-    uv.data.foreach_set("uv", np.stack([foot, lip], 1).ravel())
+    uv = me.uv_layers.new(name=LIP)
+    lip = face_values(me, "lip", -1e4)[face_of_loop]
+    base = face_values(me, "base", 0)[face_of_loop]
+    uv.data.foreach_set("uv", np.stack([lip, base], 1).ravel())
     me.color_attributes.active_color = col
     return True
 
 def remove_shading_data(me):
     if me.attributes.get(FLAGS): me.color_attributes.remove(me.color_attributes[FLAGS])
-    if me.uv_layers.get(FOOT): me.uv_layers.remove(me.uv_layers[FOOT])
+    if me.uv_layers.get(LIP): me.uv_layers.remove(me.uv_layers[LIP])
 
 def shading_settings():
-    """The values texture_apply.py baked into AtlasMat: vertical occlusion and height tint."""
-    s = {"band": 8.0, "aoHeight": 2.5, "aoMin": 0.55, "zLow": 0.0, "zHigh": 1.0, "lowDark": 0.6}
+    """The values texture_apply.py baked into AtlasMat: the stratum height."""
+    s = {"band": 8.0}
     m = bpy.data.materials.get("AtlasMat")
     if m and "band" in m: s["band"] = float(m["band"])
-    for n in (m.node_tree.nodes if m and m.use_nodes else []):
-        if n.type != 'MAP_RANGE': continue
-        i = [n.inputs[k].default_value for k in ("From Min", "From Max", "To Min", "To Max")]
-        if n.interpolation_type == 'SMOOTHSTEP': s["aoHeight"], s["aoMin"] = i[1], i[2]
-        else: s["zLow"], s["zHigh"], s["lowDark"] = i[0], i[1], i[2]
     sc = bpy.context.scene                       # flow.py's map: its square (Blender x, y, size), top speed
     if "flow_rect" in sc: s["flowRect"], s["flowMax"] = list(sc["flow_rect"]), float(sc["flow_vmax"])
     if "flow_ranges" in sc: s["flowRanges"] = list(sc["flow_ranges"])   # and its distances' ranges
@@ -99,11 +95,11 @@ def export_world():
 
 
 def export_all():
-    # tiles: land, bridges, water, grass and the rocks (placed once)
+    # tiles: land, tunnels, bridges, water, grass and the rocks (placed once)
     for t in range(1, TILES + 1):
         rocks = [o for o in bpy.data.collections[f"Trees {t}"].objects if o.name.startswith("Rocks")]
         grass = [o for o in bpy.data.collections[f"Tile {t}"].objects if o.name.startswith("Grass")]
-        export_fbx([bpy.data.objects[f"{n} {t}"] for n in ("Mesas", "Bridges", "Water")] + grass + rocks, f"{A}/Models/Tile{t}.fbx")
+        export_fbx([o for n in ("Mesas", "Tunnels", "Bridges", "Water", "Waterfalls") if (o := bpy.data.objects.get(f"{n} {t}"))] + grass + rocks, f"{A}/Models/Tile{t}.fbx")
     export_fbx([bpy.data.objects["Rim Waterfall"]], f"{A}/Models/RimWaterfall.fbx")
 
     # trees: each design once, at the origin, + where its copies go

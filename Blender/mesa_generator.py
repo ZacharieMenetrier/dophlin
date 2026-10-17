@@ -10,9 +10,8 @@
 #   4. "Mesas": vertical walls, flat tops, the map's sides down to -AREA and a bottom: one closed,
 #      watertight block. Rock clusters at the foot of cliffs are added to it.
 #   5. "Bridges": stone arches between plateaus of the same height, deck level with the tops.
-#   6. "Water": lakes and rivers filled, waterfalls over the cliffs. Face attributes for flow.py and
-#      the water shader: `spring` = 1 on summit lakes (where rivers start), `lip` = the water's top at
-#      a waterfall's lip on its faces (-1e4 elsewhere).
+#   6. "Water": lakes and rivers filled. Face attribute for flow.py: `spring` = 1 on summit lakes (where
+#      rivers start). "Waterfalls": a rectangular slab per fall, against the cliff, cut from the water.
 #   7. "Grass": separate upright quads (0-1 UV each) on the flat ground floor and bridge decks.
 # Usage: place the 3D cursor, paste into a Text Editor, Run Script (world.py runs it per tile).
 
@@ -1559,9 +1558,9 @@ def add_bridges(height, L):
 
 
 # ---------- step 6: water ----------
-def open_fall_feet(obj, deep):
-    """Cut the water surface away exactly under each waterfall (from the mouth out to the fall's
-    front, `deep` wide) so the fall runs into the lake. Only faces are removed."""
+def open_fall_feet(obj, deep, width):
+    """Cut the water surface away exactly under each waterfall slab (from the mouth out to its front,
+    `width` wide). Only faces are removed."""
     bm = bmesh.new(); bm.from_mesh(obj.data)
     for M1, M2, v, lo, hi in FALLS:
         zs = H[lo] + deep
@@ -1577,25 +1576,39 @@ def open_fall_feet(obj, deep):
                     if max(a) > 1e-3 and min(a) < length - 1e-3 and max(d) > 1e-3 and min(d) < deep - 1e-3:
                         out.append(f)
             return out
-        for point, normal in ((M1, along), (M2, along), (M1 + v * deep, v), (M1, v)):
+        for point, normal in ((M1, along), (M2, along), (M1 + v * width, v), (M1, v)):
             fs = surface()
             geom = list(fs) + list({e for f in fs for e in f.edges}) + list({w for f in fs for w in f.verts})
             bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-6, plane_co=(float(point[0]), float(point[1]), zs),
                                    plane_no=(float(normal[0]), float(normal[1]), 0.0))
         def in_hole(f):
             a, d = local(f.calc_center_median())
-            return 0 < a < length and 0 < d < deep
+            return 0 < a < length and 0 < d < width
         bmesh.ops.delete(bm, geom=[f for f in surface() if in_hole(f)], context='FACES_ONLY')
     bm.to_mesh(obj.data); bm.free(); obj.data.update()
+
+def add_waterfalls(deep):
+    """One object "Waterfalls": a rectangular slab per fall, against the cliff over the mouth, half as
+    deep (out from the wall) as the water is deep. Its top is the water's top above the fall, its
+    bottom the water's top below it. Face attributes "lip": that top, where Dophlin/Waterfall's water
+    starts falling, and "base": that bottom, where it lands."""
+    verts, faces, lips, bases = [], [], [], []
+    for M1, M2, v, lo, hi in FALLS:
+        d = deep / 2
+        z0, z1 = H[lo] + deep, H[hi] + deep
+        c = [(*(M + v * s), z) for z in (z0, z1) for M, s in ((M1, 0), (M2, 0), (M2, d), (M1, d))]
+        k = len(verts); verts += [tuple(map(float, p)) for p in c]
+        faces += [tuple(k + i for i in q) for q in ((0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))]
+        lips += [float(z1)] * 6; bases += [float(z0)] * 6
+    return make_object("Waterfalls", verts, faces, attrs={"lip": lips, "base": bases}) if faces else None
 
 def add_water(tops, summits):
     """One closed object "Water": every lake and channel filled to WATER_LEVEL of its depth
     (bottom on the floor, sides on the walls, islands left out; open along the map's edge so tiles'
-    water joins, and open into each waterfall). Each waterfall is a slab as thick as the water,
-    curling over the lip in 6 vertices and plunging down to the water below. The tops of the
-    `summits` water labels get `spring`, the waterfalls' faces `lip`."""
+    water joins, open at each waterfall's mouth and with a hole under it). The tops of the `summits` water labels get
+    `spring`. Returns the water and the waterfalls."""
     deep = WATER_LEVEL * LAKE_DEPTH
-    verts, faces, spring, lips = [], [], [], []
+    verts, faces, spring = [], [], []
     def V(x, y, z):
         verts.append((float(x), float(y), float(z))); return len(verts) - 1
     by = defaultdict(list)
@@ -1632,25 +1645,13 @@ def add_water(tops, summits):
         for a, b in rim:
             if not on_map_edge(a, b) and not at_mouth(lab, a, b):
                 faces.append((bot[a], bot[b], top[b], top[a])); spring.append(0.0)
-    lips = [-1e4] * len(faces)
-    for M1, M2, v, lo, hi in FALLS:     # waterfalls: the profile across the lip, swept along it
-        lip = H[hi]                     # the notch floor, at the wall's new top
-        prof = [(0.0, H[lo] + deep), (deep, H[lo] + deep)] + \
-               [(deep * math.cos(a), lip + deep * math.sin(a)) for a in np.linspace(0, math.pi / 2, 6)]
-        prof[-1] = (0.0, lip + deep)    # on the cliff face, level with the water above
-        prof.append((0.0, lip))         # the lake's depth at the cliff: left open below
-        ring = [[V(*(M + v * s), z) for s, z in prof] for M in (M1, M2)]
-        m = len(prof)
-        faces.append(tuple(ring[0][::-1])); faces.append(tuple(ring[1]))
-        faces += [(ring[0][i], ring[0][(i + 1) % m], ring[1][(i + 1) % m], ring[1][i]) for i in range(m)
-                  if i not in (0, m - 2)]   # (not across the lake's mouth, nor the underside)
-        spring += [0.0] * (len(faces) - len(spring)); lips += [lip + deep] * (len(faces) - len(lips))
     if not faces:
-        return None
-    obj = make_object("Water", verts, faces, attrs={"spring": spring, "lip": lips})
-    open_fall_feet(obj, deep)
-    print(f"Water: {len(by)} bodies, {len(FALLS)} waterfalls, {len(obj.data.polygons)} triangles.")
-    return obj
+        return None, None
+    obj = make_object("Water", verts, faces, attrs={"spring": spring})
+    open_fall_feet(obj, deep, deep / 2)
+    falls = add_waterfalls(deep)
+    print(f"Water: {len(by)} bodies, {len(obj.data.polygons)} triangles.")
+    return obj, falls
 
 
 # ---------- rocks: stubs at cliff feet, rock lake floors ----------
@@ -1899,8 +1900,8 @@ def generate():
     print(f"Mesas: {len(arcs)} outline arcs, {len(obj.data.polygons)} triangles.")
     mark_lake_floors(obj)
     bridges = add_bridges(heightfield(obj.data), L)
-    water = add_water(tops, {b for k, b in lakes if k})
-    add_stubs(obj, [bridges, water])
+    water, falls = add_water(tops, {b for k, b in lakes if k})
+    add_stubs(obj, [bridges, water, falls])
     add_grass(obj, bridges)
 
 generate()
