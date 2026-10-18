@@ -10,7 +10,7 @@
 #   set aside for now: not run.)
 #   Running it again replaces the tiles.
 #   Fast: the tiles are made all at once, each in its own background Blender (on a copy of this file), then
-#   appended here in order; flow.py runs in another one meanwhile.
+#   appended here in order; flow.py runs in another one as soon as every tile's water is made.
 # Usage: Run Script in Blender (the other scripts must be in FOLDER).
 
 import bpy, bmesh, math, re, os, sys, json, shutil, subprocess, tempfile, time
@@ -25,14 +25,16 @@ SEEDS  = None                   # one per tile (mesa_generator SEED, tree.py SEE
                                 #   None: 1, 2, 3, ... (every tile different, whatever the grid)
 
 
-def run(name, **settings):
+def run(name, main=True, **settings):
     """Run a script from FOLDER, with some of its settings (top-level `NAME = value` lines)
-    replaced."""
+    replaced. Returns its globals; main=False runs it as a module (its `__main__` part skipped)."""
     src = open(FOLDER + name).read()
     for k, v in settings.items():
         src, n = re.subn(rf"^{k}(\s*)=\s*[^#\n]*?(\s*#.*)?$", lambda m: f"{k}{m.group(1)}= {v!r}{m.group(2) or ''}", src, count=1, flags=re.M)
         assert n == 1, f"{name}: no setting {k}"
-    exec(compile(src, name, "exec"), {"__name__": "__main__"})
+    g = {"__name__": "__main__" if main else name[:-3]}
+    exec(compile(src, name, "exec"), g)
+    return g
 
 
 def setting(name, key):
@@ -120,7 +122,7 @@ def finish(p):
 def tile_job(out, n, seed):
     """Tile n, alone in a background Blender: mesa_generator.py, tree.py and texture_apply.py with its
     seed at its place, its objects numbered; its collection and the (textured) Rim Waterfall saved to out,
-    its water and falls to water{n}.blend as soon as they're made."""
+    its water and falls to water{n}.blend as soon as they're final (flow.py can start)."""
     n, seed = int(n), int(seed)
     size = setting("mesa_generator.py", "AREA") * WORLD_SCALE
     scene = bpy.context.scene
@@ -129,9 +131,10 @@ def tile_job(out, n, seed):
     bpy.context.view_layer.active_layer_collection = layer_collection(bpy.context.view_layer.layer_collection, tile)
     scene.cursor.location = Vector(((n - 1) % GRID[0] * size, (n - 1) // GRID[0] * size, 0))
     print(f"--- Tile {n}: seed {seed} at {tuple(scene.cursor.location)}")
-    run("mesa_generator.py", SEED=seed, WORLD_SCALE=WORLD_SCALE)
-    water = {o for o in map(bpy.data.objects.get, ("Water", "Waterfalls")) if o}   # final already: flow.py can start
-    bpy.data.libraries.write(out + ".water", water); os.replace(out + ".water", f"{os.path.dirname(out)}/water{n}.blend")
+    def water_ready(*objs):
+        bpy.data.libraries.write(out + ".water", {o for o in objs if o})
+        os.replace(out + ".water", f"{os.path.dirname(out)}/water{n}.blend")
+    run("mesa_generator.py", False, SEED=seed, WORLD_SCALE=WORLD_SCALE)["generate"](water_ready)
     run("tree.py", SEED=seed, PLACE_SEED=seed, WORLD_SCALE=WORLD_SCALE)
     run("texture_apply.py", WORLD_SCALE=WORLD_SCALE)
     for name in ("Mesas", "Bridges", "Water", "Waterfalls", "Grass"):

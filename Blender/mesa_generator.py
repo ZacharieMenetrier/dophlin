@@ -9,10 +9,13 @@
 #      zig-zagging from summit lakes down to ground lakes, one cliff edge per waterfall.
 #   4. "Mesas": vertical walls, flat tops, the map's sides down to -AREA and a bottom: one closed,
 #      watertight block. Rock clusters at the foot of cliffs are added to it.
-#   5. "Bridges": stone arches between plateaus of the same height, deck level with the tops.
+#   5. "Bridges": stone arches between plateaus of the same height, deck level with the tops, turf
+#      (`turf` = 1) over the deck's sides.
 #   6. "Water": lakes and rivers filled. Face attribute for flow.py: `spring` = 1 on summit lakes (where
 #      rivers start). "Waterfalls": a rectangular slab per fall, against the cliff, cut from the water.
-#   7. "Grass": separate upright quads (0-1 UV each) on the flat ground floor and bridge decks.
+#   7. Against the walls, added to "Mesas": half arches, clusters of boulders set in the walls
+#      (`rock` = 1) and a band of turf hanging over every top edge (`turf` = 1: textured like the ground).
+#   8. "Grass": separate upright quads (0-1 UV each) on the flat ground floor and bridge decks.
 # Usage: place the 3D cursor, paste into a Text Editor, Run Script (world.py runs it per tile).
 
 import bpy, bmesh, math, random, heapq
@@ -21,7 +24,6 @@ from collections import defaultdict, Counter
 from mathutils import Vector, noise
 from mathutils.geometry import delaunay_2d_cdt
 from mathutils.bvhtree import BVHTree
-from mathutils.kdtree import KDTree
 
 # ---------------- settings ----------------
 SEED           = 1
@@ -45,7 +47,7 @@ MERGE_REACH    = 30.0       # how far a tier may be stretched out to meet the wa
 
 SIMPLIFY       = 9.0        # remove outline details smaller than about this
 STRATA_MIN     = 10.0       # walls at least this tall get strata: one line per ~10 m, and the
-STRATA_DEPTH   = 1.0        #   bands between lines step back into the cliff this much (0 = off)
+STRATA_DEPTH   = 3.0        #   bands between lines step back into the cliff this much (0 = off)
 WALL_ANGLE     = 50.0       # then wall corners turning less than this (degrees) are removed (0 = off)
 MIN_AREA       = 80.0       # remove tier patches smaller than this (square meters)
 
@@ -83,6 +85,19 @@ STUB_SPACING   = 25.0       #   clusters at least this far apart
 OVERLAP        = 0.3        #   rocks may bite into each other by up to this share of their size;
                             #   overlapping ones differ in height by 30 %+
 
+WALL_ROCKS     = 100        # clusters of boulders set in the cliff walls (0 = none), like nodules weathering
+STRATA_BED     = 0.7        #   out of a hard bed: each cluster within one strata band (this share of them in
+CLUSTER_ROCKS  = (4, 12)    #   the bands that stand out), the rocks (this many) scattered along it 4x more than
+WALL_ROCK_SIZE = (1.5, 4.0) #   up it; the biggest (this wide, min and max) in the middle, the smallest at the
+ROCK_OUT       = (0.2, 0.35) #  fringe. Each stands out of its band by this share of its width
+
+TURF_DROP      = 0.9        # grass hanging over every top edge (walls with land on top, bridges, half arches):
+TURF_OUT       = 0.2        #   a flat band this far down (less on thin edges), standing this far out
+
+BUTTRESSES     = 10         # half arches leaning on tall walls with flat land in front (0 = none), each its own,
+BUTTRESS_WIDTH = (2.0, 5.0) #   like eroded rock fins: a pier out on the land, a span arching from it onto the
+                            #   wall, one slope from the pier's outer face up to the wall; this wide
+
 GRASS_DENSITY  = 0.2        # grass cards per square meter in the densest patches of flat ground, plateau tops
                             #   and bridge decks (0 = none)
 GRASS_SIZE     = (0.3, 0.7) # a card is this wide and tall, min and max (not scaled: player-sized)
@@ -98,7 +113,8 @@ MATERIALS      = {"Mesas": "Land", "Bridges": "Land", "Grass": "Grass"}   # an e
 S = WORLD_SCALE
 for _name in ("AREA HEIGHTS MIN_LEDGE MERGE_SIZE MERGE_REACH SIMPLIFY STRATA_MIN STRATA_DEPTH STEP_SIZE "
               "LAKE_RIM GROUND_RIM LAKE_WATER GROUND_WATER EDGE_WATER LAKE_DEPTH LAKE_ISLAND RIVER_WIDTH RIVER_ZIG "
-              "BRIDGE_WIDTH BRIDGE_SPAN PILLAR_HEIGHT PILLAR_WIDTH DEBRIS_SIZE STUB_SPACING").split():
+              "BRIDGE_WIDTH BRIDGE_SPAN PILLAR_HEIGHT PILLAR_WIDTH DEBRIS_SIZE STUB_SPACING WALL_ROCK_SIZE "
+              "TURF_DROP TURF_OUT BUTTRESS_WIDTH").split():
     _v = globals()[_name]
     globals()[_name] = type(_v)(x * S for x in _v) if isinstance(_v, (list, tuple)) else _v * S
 MIN_AREA *= S * S
@@ -139,27 +155,35 @@ def node_xy(n):
 def xy_node(p):
     return ((p[0] + HALF) / CELL, (p[1] + HALF) / CELL)
 
-def neighbours4(i, j, w=GRID, h=GRID):
-    for x, y in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
-        if 0 <= x < w and 0 <= y < h:
-            yield x, y
+def regions(L, keep=None):
+    """4-connected patches of equal values of a 2D numpy table, on the cells where `keep` holds: a patch
+    number per cell (-1 elsewhere, patches numbered in the order of their first cell, row by row), and per
+    patch its cells as flat indices (row by row). Runs along rows, joined across rows (union-find)."""
+    L = np.asarray(L); keep = np.ones(L.shape, bool) if keep is None else keep
+    if not keep.any():
+        return np.full(L.shape, -1), []
+    same_x = np.zeros(L.shape, bool); same_x[:, 1:] = keep[:, 1:] & keep[:, :-1] & (L[:, 1:] == L[:, :-1])
+    run = (np.cumsum(keep & ~same_x) - 1).reshape(L.shape)
+    same_y = keep[1:] & keep[:-1] & (L[1:] == L[:-1])
+    parent = list(range(int(run.max()) + 1))
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]; x = parent[x]
+        return x
+    for a, b in np.unique(np.stack([run[:-1][same_y], run[1:][same_y]], 1), axis=0).tolist():
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    uniq, ids = np.unique([find(x) for x in range(len(parent))], return_inverse=True)
+    lab = np.where(keep, ids.ravel()[run], -1)
+    counts = np.bincount(lab[keep], minlength=len(uniq))
+    order = np.argsort(lab, axis=None, kind='stable')[keep.size - counts.sum():]   # (the -1 cells sort first)
+    return lab, np.split(order, np.cumsum(counts)[:-1])
 
-def patches(L, same):
-    """Every 4-connected patch of a 2D table as a list of cells (flood order), grown from a start
-    cell to neighbours where same(start label, label) holds; cells where same(l, l) fails are skipped."""
-    h, w = len(L), len(L[0])
-    seen = [[False] * w for _ in range(h)]
-    for j in range(h):
-        for i in range(w):
-            if seen[j][i] or not same(L[j][i], L[j][i]):
-                continue
-            lab = L[j][i]; seen[j][i] = True; stack, comp = [(i, j)], []
-            while stack:
-                a, b = stack.pop(); comp.append((a, b))
-                for x, y in neighbours4(a, b, w, h):
-                    if not seen[y][x] and same(lab, L[y][x]):
-                        seen[y][x] = True; stack.append((x, y))
-            yield comp
+def neighbour_values(A, fill):
+    """The four 4-neighbour values of every cell of A (+x, -x, +y, -y), `fill` off the table."""
+    P = np.pad(A, 1, constant_values=fill)
+    return P[1:-1, 2:], P[1:-1, :-2], P[2:, 1:-1], P[:-2, 1:-1]
 
 def superellipse(dx, dy, a, b, ang):
     """0 at the centre, 1 on the outline of a rounded rectangle (half-sizes a, b, rotated).
@@ -193,6 +217,11 @@ def heightfield(me):
 def rock_layer(bm):
     """Face attribute `rock` (1 on rock faces, for texturing)."""
     return bm.faces.layers.int.get('rock') or bm.faces.layers.int.new('rock')
+
+def outline_cuts(rng, n):
+    """n sorted angles, each jittered within its share of the circle: the corners of a rock's outline."""
+    turn = rng.uniform(0, 2 * math.pi)
+    return [turn + 2 * math.pi * (k + rng.uniform(-0.3, 0.3)) / n for k in range(n)]
 
 def material(name):
     """The material called `name`; made in a plain color if the file has none yet."""
@@ -228,6 +257,44 @@ def make_object(name, verts, faces, merge=False, attrs={}):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(me); bm.free(); me.update()
     return link_object(name, me)
+
+class Parts:
+    """Faces to add to a mesh: shared vertices, each face wound to face `want` (a direction), and
+    int face attributes."""
+    def __init__(self):
+        self.verts, self.faces, self.attrs, self.vid = [], [], defaultdict(list), {}
+    def face(self, pts, want, **attrs):
+        keys = [(round(float(x), 4), round(float(y), 4), round(float(z), 4)) for x, y, z in pts]
+        keys = [q for k, q in enumerate(keys) if q != keys[k - 1]]
+        if len(keys) < 3:
+            return
+        n = [0.0, 0.0, 0.0]                     # Newell's normal
+        for (x0, y0, z0), (x1, y1, z1) in zip(keys, keys[1:] + keys[:1]):
+            n[0] += (y0 - y1) * (z0 + z1); n[1] += (z0 - z1) * (x0 + x1); n[2] += (x0 - x1) * (y0 + y1)
+        if n[0] * want[0] + n[1] * want[1] + n[2] * want[2] < 0:
+            keys.reverse()
+        ids = []
+        for q in keys:
+            if q not in self.vid:
+                self.vid[q] = len(self.verts); self.verts.append(q)
+            ids.append(self.vid[q])
+        n = len(self.faces); self.faces.append(ids)
+        for k in set(self.attrs) | set(attrs):
+            self.attrs[k] += [0] * (n - len(self.attrs[k])) + [attrs.get(k, 0)]
+
+def add_parts(obj, parts):
+    """The parts' faces appended to the object's mesh, triangulated, as wound."""
+    if not parts.faces:
+        return
+    me = bpy.data.meshes.new("parts")
+    me.from_pydata(parts.verts, [], parts.faces)
+    for k, vals in parts.attrs.items():
+        me.attributes.new(k, 'INT', 'FACE').data.foreach_set('value', vals + [0] * (len(parts.faces) - len(vals)))
+    bm = bmesh.new(); bm.from_mesh(me)
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    bm.to_mesh(me); bm.clear()
+    bm.from_mesh(obj.data); bm.from_mesh(me)            # (from_mesh appends)
+    bm.to_mesh(obj.data); bm.free(); bpy.data.meshes.remove(me); obj.data.update()
 
 
 # ---------- step 1: the field (a composition of masses) ----------
@@ -356,12 +423,7 @@ def build_field():
 
 
 # ---------- step 2: label map with the ledge-or-merge rule ----------
-# L is a numpy table of labels here; passes going cell by cell run on nested lists (on_lists).
-def on_lists(fn):
-    def run(L):
-        M = L.tolist(); fn(M); L[:] = M
-    return run
-
+# L is a numpy table of labels here (changed in place).
 def distance_to(mask):
     """Distance in meters from every cell to the nearest cell where mask is True (two-pass
     chamfer, 0 on the mask). Row by row: from the row before (straight and diagonal), then along
@@ -387,23 +449,26 @@ def keep_ground(L):
     """Ground on every cell within EDGE_MARGIN of the map's edge."""
     L[EDGE_CELLS < math.ceil(EDGE_MARGIN / CELL)] = 0
 
-@on_lists
 def remove_small_patches(L):
-    """Patches (4-connected, same tier) smaller than MIN_AREA take their neighbours' tier."""
+    """Patches (4-connected, same tier) smaller than MIN_AREA take the tier most common around them."""
+    flat = L.reshape(-1)
     for _ in range(3):
         changed = False
-        for comp in patches(L, lambda a, b: a == b):
-            if len(comp) * CELL * CELL >= MIN_AREA:
+        for c in regions(L)[1]:
+            if len(c) * CELL * CELL >= MIN_AREA:
                 continue
-            lab = L[comp[0][1]][comp[0][0]]
-            nb = Counter(L[y][x] for a, b in comp for x, y in neighbours4(a, b) if L[y][x] != lab)
-            if nb:
-                new = nb.most_common(1)[0][0]
-                for a, b in comp:
-                    L[b][a] = new
-                changed = True
+            nb = flat[around(c)]
+            nb = nb[nb != flat[c[0]]]
+            if len(nb):
+                v, n = np.unique(nb, return_counts=True)
+                flat[c] = v[np.argmax(n)]; changed = True
         if not changed:
             break
+
+def around(c):
+    """The 4-neighbours of flat cells c (repeats kept), within the map."""
+    j, i = np.divmod(c, GRID)
+    return np.concatenate([c[i < GRID - 1] + 1, c[i > 0] - 1, c[j < GRID - 1] + GRID, c[j > 0] - GRID])
 
 def smooth_tiers(L):
     """Per tier, open then close by MIN_LEDGE / 2: fins, slivers and notches thinner than
@@ -416,40 +481,42 @@ def smooth_tiers(L):
         up, down = inner & m & (L < k), inner & ~m & (L >= k)
         L[up] = k; L[down] = k - 1
 
-@on_lists
 def drop_small_peaks(L):
     """Upper tiers (2 and up) should be solid tops, not scattered towers: pieces smaller than
     (4 x MIN_LEDGE)^2 drop to the tier below. Top tier first."""
     min_cells = (4 * MIN_LEDGE) ** 2 / (CELL * CELL)
     for k in range(TIERS, 1, -1):
-        for comp in patches(L, lambda a, b: b >= k):
-            if len(comp) < min_cells:
-                for a, b in comp:
-                    L[b][a] = k - 1
+        for c in regions(L >= k, L >= k)[1]:
+            if len(c) < min_cells:
+                L.reshape(-1)[c] = k - 1
 
-@on_lists
 def remove_pinches(L):
     """Patches of the same tier touching only at a corner would give a non-manifold wall:
-    connect them by filling one of the other two cells."""
+    connect them by filling one of the other two cells. 2x2 windows of one parity at a time (they
+    don't overlap), until none is left."""
     for _ in range(20):
         changed = False
-        for j in range(GRID - 1):
-            for i in range(GRID - 1):
-                a, b, c, d = L[j][i], L[j][i + 1], L[j + 1][i], L[j + 1][i + 1]
-                if a == d and b != a and c != a:
-                    L[j][i + 1] = a; changed = True
-                elif b == c and a != b and d != b:
-                    L[j][i] = b; changed = True
+        for pj in (0, 1):
+            for pi in (0, 1):
+                a, b = L[pj:GRID - 1:2, pi:GRID - 1:2], L[pj:GRID - 1:2, pi + 1:GRID:2]
+                c, d = L[pj + 1:GRID:2, pi:GRID - 1:2], L[pj + 1:GRID:2, pi + 1:GRID:2]
+                m1 = (a == d) & (b != a) & (c != a)
+                m2 = ~m1 & (b == c) & (a != b) & (d != b)
+                b[m1] = a[m1]; a[m2] = b[m2]
+                changed |= bool(m1.any() or m2.any())
         if not changed:
             break
 
-@on_lists
 def add_steps(L):
     """Small blocks against the middle of walls (only the wall's two tiers nearby), on its lower
     side, top between the wall's foot and top. Each gets its own label and height in H."""
     srng = random.Random(SEED * 13 + 1)
-    walls = [(i, j, L[j][i], L[y][x], x - i, y - j) for j in range(GRID) for i in range(GRID)
-             for x, y in neighbours4(i, j) if TIERS >= L[y][x] > L[j][i]]
+    walls = []                          # (i, j, its tier, the higher tier, towards it), row by row
+    for d, (nb, (di, dj)) in enumerate(zip(neighbour_values(L, -1), ((1, 0), (-1, 0), (0, 1), (0, -1)))):
+        j, i = np.nonzero((nb <= TIERS) & (nb > L))
+        walls += [((jj * GRID + ii) * 4 + d, (ii, jj, lo, hi, di, dj)) for ii, jj, lo, hi in
+                  zip(i.tolist(), j.tolist(), L[j, i].tolist(), nb[j, i].tolist())]
+    walls = [w for _, w in sorted(walls)]
     if not walls:
         return
     placed = []
@@ -464,14 +531,11 @@ def add_steps(L):
             ang = math.atan2(nj, ni) + math.pi / 2
             reach = a + MIN_LEDGE
             i0, j0, i1, j1 = cell_box(x0 - reach, y0 - reach, x0 + reach, y0 + reach)
-            near = [(ii, jj) for jj in range(j0, j1 + 1) for ii in range(i0, i1 + 1)]
-            if any(L[jj][ii] not in (lo, hi) for ii, jj in near):
+            box = (slice(j0, j1 + 1), slice(i0, i1 + 1))
+            if not np.isin(L[box], (lo, hi)).all():
                 continue
             H.append(H[lo] + (H[hi] - H[lo]) * srng.uniform(0.3, 0.7))
-            for ii, jj in near:
-                x, y = cell_center(ii, jj)
-                if L[jj][ii] == lo and superellipse(x - x0, y - y0, a, b, ang) <= 1:
-                    L[jj][ii] = len(H) - 1
+            L[box][(L[box] == lo) & (superellipse(CX[box] - x0, CY[box] - y0, a, b, ang) <= 1)] = len(H) - 1
             placed.append((x0, y0, a))
             break
     print(f"Steps: {len(placed)} of {STEPS} placed.")
@@ -706,6 +770,19 @@ def nearest(px, py, segs):
         best[closer] = d2[closer]; owner[closer] = n; where[closer] = t[closer]
     return np.sqrt(best), owner, where
 
+def grid_distance(xs, ys, segs, cap):
+    """Distance from every point of the grid (xs along rows, ys down columns) to the nearest of segs, up
+    to cap: each segment only measures the points within cap of its box."""
+    D = np.full((len(ys), len(xs)), float(cap))
+    for (ax, ay), (bx, by) in segs:
+        i0, i1 = np.searchsorted(xs, (min(ax, bx) - cap, max(ax, bx) + cap))
+        j0, j1 = np.searchsorted(ys, (min(ay, by) - cap, max(ay, by) + cap))
+        if i0 < i1 and j0 < j1:
+            px, py, dx, dy = xs[None, i0:i1], ys[j0:j1, None], bx - ax, by - ay
+            t = np.clip(((px - ax) * dx + (py - ay) * dy) / max(dx * dx + dy * dy, 1e-12), 0, 1)
+            np.minimum(D[j0:j1, i0:i1], np.hypot(px - ax - t * dx, py - ay - t * dy), out=D[j0:j1, i0:i1])
+    return D
+
 def crossings(pts):
     """Pairs of non-neighbouring edges of the closed polygon pts that cross or touch."""
     e = list(zip(pts, pts[1:] + pts[:1])); n = len(e)
@@ -777,8 +854,9 @@ def inset(loops, d, core, tol=0.5 * S):
     a, b = np.array([p for p, q in segs], float), np.array([q for p, q in segs], float)
     lo, hi = np.minimum(a, b).min(0), np.maximum(a, b).max(0)
     s = max(1.0 * S, (hi - lo).max() / 300)                         # sample spacing
-    px, py = np.meshgrid(np.arange(lo[0], hi[0] + s, s), np.arange(lo[1], hi[1] + s, s))
-    dist = nearest(px, py, segs)[0]
+    xs, ys = np.arange(lo[0], hi[0] + s, s), np.arange(lo[1], hi[1] + s, s)
+    px, py = np.meshgrid(xs, ys)
+    dist = grid_distance(xs, ys, segs, d + core / 2 + s)
     inside = inside_mask(px, py, segs)
     # like the tiers: no part thinner than MIN_LEDGE, no gap thinner than that between parts
     deep = inside & smooth_mask(inside & (dist >= d), round(MIN_LEDGE / 2 / s))
@@ -869,12 +947,13 @@ def inset(loops, d, core, tol=0.5 * S):
         return c if crossings(out) else out
 
     pieces = []
-    for comp in patches(deep.tolist(), lambda a, b: a and b):
-        if max(dist[j, i] for i, j in comp) < d + core / 2:
+    for c in regions(deep, deep)[1]:
+        if dist.flat[c].max() < d + core / 2:
             continue
-        piece = [outline(loop) for loop in boundary_loops(comp)]
+        j, i = np.divmod(c, deep.shape[1])
+        piece = [outline(loop) for loop in boundary_loops(zip(i.tolist(), j.tolist()))]
         if all(piece):
-            pieces.append((len(comp), piece))
+            pieces.append((len(c), piece))
     kept = []
     for size, piece in sorted(pieces, key=lambda x: -x[0]):
         mine = edges_of(piece)
@@ -885,17 +964,18 @@ def inset(loops, d, core, tol=0.5 * S):
 def patch_sides(arcs, L):
     """Tag every arc with the two patches (4-connected, same label) it separates; needs the arcs
     before simplification (their first step is one cell edge). Returns the patches and the one
-    along the map border."""
-    pid = grid(lambda i, j: -1); comps = []
-    for n, comp in enumerate(patches(L, lambda a, b: a == b)):
-        for a, b in comp:
-            pid[b][a] = n
-        comps.append(comp)
+    along the map border: per patch its label and whether it may hold a lake (ground, or a summit:
+    nothing higher around it), and the patch along the map border."""
+    La = np.array(L)
+    pid, cells = regions(La)
+    around = np.maximum.reduce(neighbour_values(np.array(H)[La], -np.inf))     # the highest neighbour
+    top = np.full(len(cells), -np.inf); np.maximum.at(top, pid.ravel(), around.ravel())
+    labels = [int(La.flat[c[0]]) for c in cells]
     for A in arcs:
         (i0, j0), (i1, j1) = A["pts"][:2]
         i, j = min(i0, i1), min(j0, j1)
-        A["sides"] = [pid[b][a] for a, b in (((i, j - 1), (i, j)) if j0 == j1 else ((i - 1, j), (i, j)))]
-    return comps, pid[0][0]
+        A["sides"] = [int(pid[b, a]) for a, b in (((i, j - 1), (i, j)) if j0 == j1 else ((i - 1, j), (i, j)))]
+    return [(k, k == 0 or k <= TIERS and top[n] <= H[k]) for n, k in enumerate(labels)], int(pid[0, 0])
 
 def chain(arcs):
     """Join arcs into closed loops of nodes (None if they don't close)."""
@@ -970,7 +1050,7 @@ def fill(L, mask, label, i0=0, j0=0):
     for j, i in zip(*np.nonzero(mask)):
         L[j0 + j][i0 + i] = label
 
-def add_lakes(arcs, L, comps, outer):
+def add_lakes(arcs, L, patches, outer):
     """Every summit (nothing higher around it) and every patch of ground gets a lake if there's
     room: the shore is an Inset of the cliff outline by the rim, the water LAKE_DEPTH lower, its
     islands an Inset of the shore by the water band (back at full height). Adds the shores and
@@ -980,9 +1060,8 @@ def add_lakes(arcs, L, comps, outer):
         for p in A.pop("sides"):
             by_patch[p].append(A)
     lakes, islands = [], 0
-    for n, comp in enumerate(comps):
-        k = L[comp[0][1]][comp[0][0]]
-        if not (k == 0 or k <= TIERS and all(H[L[y][x]] <= H[k] for a, b in comp for x, y in neighbours4(a, b))):
+    for n, (k, lake) in enumerate(patches):
+        if not lake:
             continue
         loops = chain(by_patch[n])
         if loops is None:
@@ -1101,35 +1180,35 @@ def add_rivers(arcs, lakes):
     placed = []                          # sides of the rivers already chosen
     rrng = random.Random(SEED * 17 + 3)
 
-    def hit(o, v):
-        """First segment the ray o + t v meets: (t, index, where on it), or None."""
-        e, w = b - a, a - o
-        den = v[0] * e[:, 1] - v[1] * e[:, 0]
+    ab = b - a
+    def rays(P1, P2, v):
+        """5 rays o + t v from across the mouth P1-P2: for each, the first segment it meets as (t,
+        index, where on it), or None."""
+        w = a[None] - (P1 + (P2 - P1) * np.linspace(0, 1, 5)[:, None])[:, None]
+        den = v[0] * ab[:, 1] - v[1] * ab[:, 0]
         with np.errstate(divide='ignore', invalid='ignore'):
-            t = (w[:, 0] * e[:, 1] - w[:, 1] * e[:, 0]) / den
-            s = (w[:, 0] * v[1] - w[:, 1] * v[0]) / den
+            t = (w[..., 0] * ab[:, 1] - w[..., 1] * ab[:, 0]) / den
+            s = (w[..., 0] * v[1] - w[..., 1] * v[0]) / den
         ok = (np.abs(den) > 1e-12) & (t > 0.01 * S) & (s >= 0) & (s <= 1)
-        if not ok.any():
-            return None
-        i = int(np.argmin(np.where(ok, t, np.inf)))
-        return t[i], i, s[i]
+        first = np.argmin(np.where(ok, t, np.inf), 1)
+        return [(t[r, i], int(i), s[r, i]) if ok[r, i] else None for r, i in enumerate(first.tolist())]
 
-    def rays(P1, P2, v):                 # 5 rays across the mouth P1-P2
-        return [hit(P1 + (P2 - P1) * f, v) for f in np.linspace(0, 1, 5)]
-
-    def gap(pts, skip):
-        """Distance from the points to the nearest outline segment (but `skip`) or river side."""
-        sa, sb = np.delete(a, list(skip), 0), np.delete(b, list(skip), 0)
-        if placed:
-            sa, sb = np.vstack([sa, [p for p, q in placed]]), np.vstack([sb, [q for p, q in placed]])
+    def apart(pts, skip, d=MIN_LEDGE / 2):
+        """True if the points keep d from every outline segment (but `skip`) and river side. Only the
+        segments whose box comes within d of the points' box are measured."""
+        sa, sb = (np.vstack([a, [p for p, q in placed]]), np.vstack([b, [q for p, q in placed]])) if placed else (a, b)
+        lo, hi = pts.min(0) - d, pts.max(0) + d
+        near = (np.minimum(sa, sb) <= hi).all(1) & (np.maximum(sa, sb) >= lo).all(1)
+        near[list(skip)] = False
+        sa, sb = sa[near], sb[near]
         e = sb - sa
         t = np.clip(((pts[:, None] - sa) * e).sum(2) / np.maximum((e * e).sum(1), 1e-12), 0, 1)
-        return np.hypot(*(pts[:, None] - sa - e * t[..., None]).transpose(2, 0, 1)).min()
+        return not len(sa) or np.hypot(*(pts[:, None] - sa - e * t[..., None]).transpose(2, 0, 1)).min() >= d
 
     def clear(P1, Q1, P2, Q2, skip):     # the channel P1-Q1 / P2-Q2 keeps MIN_LEDGE / 2 from the rest
         f = np.linspace(0, 1, max(2, int(math.dist(P1, Q1) / S) + 1))[:, None]
         pts = np.vstack([P1 + (Q1 - P1) * f, P2 + (Q2 - P2) * f, (P1 + P2) / 2 + ((Q1 + Q2) / 2 - (P1 + P2) / 2) * f])
-        return gap(pts, skip) >= MIN_LEDGE / 2
+        return apart(pts, skip)
 
     def stretch(P1, P2, v, cur, entry):
         """Straight on from the mouth P1-P2 along v over level `cur`: ('end' | 'fall', where the
@@ -1263,7 +1342,7 @@ def add_rivers(arcs, lakes):
             S0.append(ends[j + 1][0]); S1.append(ends[j + 1][1])
             pts = [P + (Q - P) * f for s in (S0, S1) for P, Q in zip(s[1:-2], s[2:-1])
                    for f in np.linspace(0, 1, max(2, int(math.dist(P, Q) / S) + 1))]
-            if gap(np.array(pts), set()) >= MIN_LEDGE / 2:
+            if apart(np.array(pts), set()):
                 return S0, S1
         return straight
 
@@ -1419,7 +1498,7 @@ def build_mesh(arcs, L):
             l = math.hypot(bx - ax, by - ay)
             i, j = cell_at((ax + bx) / 2 - (by - ay) / l * 1.5 * CELL, (ay + by) / 2 + (bx - ax) / l * 1.5 * CELL)
             A["low"] = 1.0 if H[L[j][i]] == lo else -1.0
-        segs = bands.get(ai, [(lo, hi, 0.0)])
+        segs = A["bands"] = bands.get(ai, [(lo, hi, 0.0)])
         for k in range(len(P) - 1):
             p, q = P[k], P[k + 1]
             for b, (z0, z1, off) in enumerate(segs):
@@ -1452,11 +1531,12 @@ def find_bridges(L, height, brng):
     EXT, CROWN, ARCH, CLEAR, TESTS = 3.0 * S, 1.5 * S, 0.35, 2.0 * S, 3000
     STEP = 0.5 * S                      # sampling along a bridge's line
     by_tier = defaultdict(list)         # every other edge cell of every plateau top, per tier
-    for c, comp in enumerate(patches(L, lambda a, b: a > 0 and a == b)):
-        k = L[comp[0][1]][comp[0][0]]
-        for a, b in comp:
-            if (a + b) % 2 == 0 and any(L[y][x] < k for x, y in neighbours4(a, b)):
-                by_tier[k].append((c, cell_center(a, b)))
+    La = np.array(L)
+    edge = (La > 0) & ((_I + _J) % 2 == 0) & np.logical_or.reduce([nb < La for nb in neighbour_values(La, 1 << 30)])
+    for n, c in enumerate(regions(La, La > 0)[1]):
+        c = c[edge.flat[c]]
+        if len(c):
+            by_tier[int(La.flat[c[0]])] += [(n, xy) for xy in zip(CX.flat[c].tolist(), CY.flat[c].tolist())]
     smin, smax = sorted(BRIDGE_SPAN)
     pairs = [(p[1], q[1], H[k]) for k, cells in by_tier.items() for x, p in enumerate(cells) for q in cells[x + 1:]
              if p[0] != q[0] and smin <= math.dist(p[1], q[1]) <= smax + 2 * SIMPLIFY]
@@ -1529,7 +1609,7 @@ def add_bridges(height, L):
     bridges = find_bridges(L, height, brng)
     if not bridges:
         return None
-    verts, faces = [], []
+    verts, faces, parts = [], [], Parts()
     for w, h, s0, span, depth, a, u, n in bridges:
         # side profile (s along the bridge, z): deck, then the arch back, through the waist ring at sp
         sp = s0 + span * brng.uniform(0.3, 0.7)
@@ -1552,7 +1632,14 @@ def add_bridges(height, L):
             faces.append(tuple(base + i for i in part))
             faces.append(tuple(base + m + i for i in reversed(part)))
         faces += [(base + i, base + m + i, base + m + (i + 1) % m, base + (i + 1) % m) for i in range(m)]
+        for side in (-1, 1):                    # turf along the deck's sides, over the gap
+            ss = [s0] + ([sp] if s0 < sp < s0 + span else []) + [s0 + span]
+            pts = [(*(np.array(a) + np.array(u) * s + np.array(n) * side * width(s) / 2), h) for s in ss]
+            out = [np.array((q[1] - p[1], p[0] - q[0])) for p, q in zip(pts, pts[1:])]
+            out = [o / np.linalg.norm(o) * np.sign(np.dot(o, n) * side) for o in out]   # away from the deck
+            turf(parts, pts, out, min(TURF_DROP, 0.6 * 1.5 * S))
     obj = make_object("Bridges", verts, faces, merge=True)
+    add_parts(obj, parts)
     print(f"Bridges: {len(bridges)} bridges, {len(obj.data.polygons)} triangles.")
     return obj
 
@@ -1655,14 +1742,13 @@ def add_water(tops, summits):
 
 
 # ---------- rocks: stubs at cliff feet, rock lake floors ----------
-def add_stubs(obj, others):
+def add_stubs(obj, others, parts):
     """STUBS rock clusters at the foot of cliffs, as if fallen: a tall thin pillar against the
     wall and a few small blocks around it. Mini mesas (4-6 corner outline, flat top) on flat dry
-    land, sunk a little into it, added to the Mesas mesh with `rock` = 1."""
+    land, sunk a little into it, added to the parts with `rock` = 1."""
     if STUBS <= 0:
         return
-    me = obj.data
-    land, block = bvh(me), [bvh(o.data) for o in others if o is not None]
+    land, block = bvh(obj.data), [bvh(o.data) for o in others if o is not None]
     levels = H[:TIERS + 1]
     def top(x, y):
         p = cast_down(land, x, y)[0]
@@ -1678,20 +1764,14 @@ def add_stubs(obj, others):
                 return None
         return p.z
     srng = random.Random(SEED * 7919 + 3)
-    bm = bmesh.new(); bm.from_mesh(me)
-    is_rock = rock_layer(bm)
     def rock(x, y, z, r, h):
         """One mini mesa: an irregular 4-6 corner outline about r wide around (x, y), h tall."""
-        n = srng.randint(4, 6)
-        cuts = sorted(srng.uniform(0, 2 * math.pi) for _ in range(n))
-        while min((cuts[(k + 1) % n] - cuts[k]) % (2 * math.pi) for k in range(n)) < 0.6:
-            cuts = sorted(srng.uniform(0, 2 * math.pi) for _ in range(n))
-        ring = [(x + r * srng.uniform(0.7, 1.0) * math.cos(t), y + r * srng.uniform(0.7, 1.0) * math.sin(t)) for t in cuts]
-        lo = [bm.verts.new((px, py, z - 0.3 * S)) for px, py in ring]
-        hi = [bm.verts.new((px, py, z + h)) for px, py in ring]
-        for f in [bm.faces.new(lo[::-1]), bm.faces.new(hi)] + \
-                 [bm.faces.new((lo[k], lo[(k + 1) % n], hi[(k + 1) % n], hi[k])) for k in range(n)]:
-            f[is_rock] = 1
+        ring = [(x + r * srng.uniform(0.7, 1.0) * math.cos(t), y + r * srng.uniform(0.7, 1.0) * math.sin(t))
+                for t in outline_cuts(srng, srng.randint(4, 6))]
+        lo, hi = [(px, py, z - 0.3 * S) for px, py in ring], [(px, py, z + h) for px, py in ring]
+        parts.face(lo, (0, 0, -1), rock=1); parts.face(hi, (0, 0, 1), rock=1)
+        for k in range(len(ring)):
+            parts.face((lo[k], lo[k - 1], hi[k - 1], hi[k]), (*np.add(ring[k], ring[k - 1]) / 2 - (x, y), 0), rock=1)
     made, rocks = [], 0
     dirs = [(math.cos(k * math.pi / 6), math.sin(k * math.pi / 6)) for k in range(12)]
     for _ in range(STUBS * 400):
@@ -1730,9 +1810,6 @@ def add_stubs(obj, others):
                     continue                           # too deep into another rock, or as high
                 rock(bx, by, z, br, bh); rocks += 1; want -= 1
                 here.append((bx, by, br, bh))
-    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    bm.to_mesh(me); bm.free(); me.update()
     print(f"Rock clusters: {len(made)} of {STUBS} ({rocks} rocks).")
 
 def mark_lake_floors(obj):
@@ -1748,7 +1825,208 @@ def mark_lake_floors(obj):
     print(f"Lake floors: {n} rock faces.")
 
 
-# ---------- step 7: grass cards ----------
+# ---------- step 7: against the walls (buttresses, boulders, turf) ----------
+def walls_of(obj, arcs):
+    """Every wall with land on top: its outline P (map xy), per piece its length and outward normal
+    (towards the low side, read off the mesh: simplified arcs may stray from their cells), its foot
+    and top heights, the foot's label, and its strata bands as (z from, z to, how far the face stands
+    out along the normal)."""
+    tree, walls = bvh(obj.data), []
+    for A in arcs:
+        lo, hi = sorted(A["pair"], key=lambda k: H[k])
+        if hi in WATER or H[hi] - H[lo] < 0.5 * S:
+            continue
+        P = np.array([node_xy(p) for p in A["pts"]])
+        d = np.diff(P, axis=0); ln = np.hypot(*d.T)
+        left = np.stack([-d[:, 1], d[:, 0]], 1) / ln[:, None]
+        k = int(np.argmax(ln))
+        hit = cast_down(tree, *((P[k] + P[k + 1]) / 2 + left[k] * 0.1 * S))[0]
+        side = 1.0 if hit is None or hit.z < H[hi] - 0.01 else -1.0
+        walls.append(dict(P=P, len=ln, n=left * side, foot=H[lo], top=H[hi], lo=lo, closed=A["pts"][0] == A["pts"][-1],
+                          bands=[(z0, z1, off * A.get("low", 1.0) * side) for z0, z1, off in A["bands"]]))
+    return walls
+
+def add_buttresses(obj, walls, others):
+    """BUTTRESSES half arches, added to the mesh, each on its own straight piece of a tall wall with flat
+    land in front, all different, like fins of rock left by erosion: a pier standing out on the land and a
+    span leaning from it onto the wall, its top one slope from the pier's outer face up to the wall (the
+    pier never stands above it), its underside a quarter ellipse, upright at the pier and level at the
+    wall; its end sunk into the wall past any strata step. Turf over their top edges. Returns where
+    they stand against the walls: (wall, piece, from, to along it, up to height)."""
+    if BUTTRESSES <= 0:
+        return []
+    brng = random.Random(SEED * 6151 + 5)
+    land, block = bvh(obj.data), [bvh(o.data) for o in others if o is not None]
+    def flat(x, y, z):
+        """Flat land at height z, nothing over it."""
+        p, n, _, _ = cast_down(land, x, y)
+        return p is not None and n.z > 0.999 and abs(p.z - z) < 0.01 and \
+               all((q := cast_down(b, x, y)[0]) is None or q.z < z - 1.0 * S for b in block)
+    pieces = [(w, k) for w in walls for k in range(len(w["len"]))
+              if w["lo"] not in WATER and w["top"] - w["foot"] >= 12 * S and w["len"][k] >= BUTTRESS_WIDTH[1] + 2 * S]
+    brng.shuffle(pieces)
+    parts, spans, taken, e = Parts(), [], [], STRATA_DEPTH + 0.5 * S
+    th = [math.pi / 2 * (1 - i / 8) for i in range(9)]
+    for w, k in pieces:
+        if len(spans) == BUTTRESSES:
+            break
+        p, n, ln, lo, hi = w["P"][k], w["n"][k], w["len"][k], w["foot"], w["top"]
+        u, h = (w["P"][k + 1] - p) / ln, hi - lo
+        wd = brng.uniform(*BUTTRESS_WIDTH)
+        D, T = h * brng.uniform(0.15, 0.45), wd * brng.uniform(1.0, 2.0)  # the pier: out from the wall, thick
+        zw = lo + h * brng.uniform(0.35, 0.8)                               # the top at the wall,
+        zf = zw - D * brng.uniform(0.15, 0.5)                               #   at the pier's inner face
+        tw = wd * brng.uniform(0.5, 0.9)                                    # thickness at the wall
+        zu, zs = zw - tw, zf - tw * brng.uniform(1.2, 2.5)                  # the underside at the wall, at the pier
+        for _ in range(20):                     # the underside stays half the thickness below the top
+            clear = [zf + (zw - zf) * (1 - math.cos(t)) - (zs + (zu - zs) * math.sin(t)) for t in th]
+            i = int(np.argmin(clear))
+            if clear[i] >= tw / 2 - 1e-6:
+                break
+            zs -= (tw / 2 - clear[i]) / max(0.2, 1 - math.sin(th[i]))
+        c = brng.uniform(wd / 2 + S, ln - wd / 2 - S)
+        at = lambda s_, a: p + u * (c + a) + n * s_
+        mid = at((D + T) / 2, 0)
+        zt = zf - (zw - zf) / D * T             # the slope goes on over the pier, to its outer face
+        if zs < lo + 2 * S or zt < lo + 3 * S or any(math.dist(mid, m) < r + D + T + wd for m, r in taken) or \
+           not all(flat(*at(s_, a), lo) for a in (-wd / 2, 0, wd / 2) for s_ in np.arange(0.5 * S, D + T + S, 2 * S)):
+            continue
+        slope = (zf - zw) / D
+        prof = [(D + T, lo - 0.3 * S), (D + T, zt), (-e, zw - slope * e), (-e, zu)] + \
+               [(D * math.cos(t), zs + (zu - zs) * math.sin(t)) for t in th] + [(D, lo - 0.3 * S)]
+        ring = lambda a: [(*at(s_, a), z) for s_, z in prof]
+        L_, R_ = ring(-wd / 2), ring(wd / 2)
+        parts.face(L_, (*-u, 0)); parts.face(R_, (*u, 0))
+        for i in range(len(prof)):              # around the profile (counter-clockwise): faces out of it
+            (s0, z0), (s1, z1) = prof[i], prof[(i + 1) % len(prof)]
+            parts.face((L_[i], L_[(i + 1) % len(prof)], R_[(i + 1) % len(prof)], R_[i]), (*(n * (z1 - z0)), s0 - s1))
+        drop = min(TURF_DROP, 0.6 * tw)
+        top3 = lambda s_, a, z: (*at(s_, a), z)
+        turf(parts, [top3(-e, -wd / 2, zw - slope * e), top3(D + T, -wd / 2, zt), top3(D + T, wd / 2, zt),
+                     top3(-e, wd / 2, zw - slope * e)], [-u, n, u], drop)   # along the sides, round the pier's end
+        spans.append((w, k, c - wd, c + wd, zw + tw)); taken.append((mid, D + T + wd))
+    add_parts(obj, parts)
+    print(f"Half arches: {len(spans)} of {BUTTRESSES}.")
+    return spans
+
+def add_wall_rocks(walls, spans, parts):
+    """WALL_ROCKS clusters of boulders set in the walls that have land at their foot (a Thomas cluster
+    process): each cluster in one strata band (one that stands out STRATA_BED of the time), its centre on
+    a random spot of it, its rocks scattered around it 4x as far along the wall as up it but never across
+    the band's edges, the biggest in the middle, biting into each other by at most OVERLAP. A rock: a
+    flattened 5-7 corner outline in the band's face, pushed out ROCK_OUT of its width into a smaller,
+    slightly sagging front face; sunk into the band, open at the back. `rock` = 1."""
+    if WALL_ROCKS <= 0:
+        return
+    wrng = random.Random(SEED * 4243 + 9)
+    rmin, rmax = (x / 2 for x in WALL_ROCK_SIZE)
+    pieces = [(w, k) for w in walls for k in range(len(w["len"]))
+              if w["lo"] not in WATER and w["top"] - w["foot"] > 4 * rmax + TURF_DROP and w["len"][k] > 4 * rmax]
+    if not pieces:
+        return
+    cum = np.cumsum([w["len"][k] * (w["top"] - w["foot"]) for w, k in pieces]).tolist()
+    placed, spread, made = defaultdict(list), 2.0 * rmax, 0
+    for _ in range(WALL_ROCKS):
+        w, k = wrng.choices(pieces, cum_weights=cum)[0]
+        ln, top = w["len"][k], w["top"] - TURF_DROP
+        bands = [b for b in w["bands"] if min(b[1], top) - b[0] > 2 * rmin]
+        if wrng.random() < STRATA_BED:          # a hard bed: one of the bands standing out
+            bands = [b for b in bands if b[2] >= max(o for _, _, o in w["bands"]) - 1e-6] or bands
+        if not bands:
+            continue
+        z0, z1, o = wrng.choices(bands, weights=[min(b[1], top) - b[0] for b in bands])[0]
+        z1 = min(z1, top)
+        sc, zc = wrng.uniform(0, ln), wrng.uniform(z0, z1)
+        want = wrng.randint(*CLUSTER_ROCKS)
+        for i in range(3 * want):
+            if want == 0:
+                break
+            ds, dz = (0.0, 0.0) if i == 0 else (wrng.gauss(0, spread), wrng.gauss(0, spread / 4))
+            r = max(rmin, rmax * math.exp(-(ds * ds + 16 * dz * dz) / (2 * spread * spread)) * wrng.uniform(0.75, 1.05))
+            s, z = sc + ds, zc + dz
+            if not (r < s < ln - r and z0 + 0.8 * r < z < z1 - 0.8 * r) or \
+               any(sw is w and sk == k and a - r < s < b + r and z - r < up for sw, sk, a, b, up in spans) or \
+               any(math.hypot(s - s2, z - z2) < (1 - OVERLAP) * (r + r2) for s2, z2, r2 in placed[(id(w), k)]):
+                continue
+            placed[(id(w), k)].append((s, z, r)); made += 1; want -= 1
+            p, n = w["P"][k], w["n"][k]; u = (w["P"][k + 1] - p) / ln
+            back, front = o - 0.3 * r, o + 2 * r * wrng.uniform(*ROCK_OUT)
+            ring = [(r * wrng.uniform(0.75, 1.0) * math.cos(t), r * wrng.uniform(0.5, 0.8) * math.sin(t))
+                    for t in outline_cuts(wrng, wrng.randint(5, 7))]
+            f, sag = wrng.uniform(0.5, 0.75), wrng.uniform(-0.15, 0.0) * r
+            at = lambda a, b, o: (*(p + u * (s + a) + n * o), z + b)
+            B, F = [at(a, b, back) for a, b in ring], [at(a * f, b * f + sag, front) for a, b in ring]
+            parts.face(F, (*n, 0), rock=1)
+            for j in range(len(ring)):
+                a, b = np.add(ring[j], ring[j - 1]) / 2
+                parts.face((B[j], B[j - 1], F[j - 1], F[j]), (*(u * a + n * 0.3 * r), b), rock=1)
+    print(f"Wall rocks: {made} in {WALL_ROCKS} clusters.")
+
+def turf(parts, pts, normals, drop, closed=False):
+    """Turf along a top edge (points (x, y, z); per piece its outward normal (x, y)), `turf` = 1: a band
+    from the edge `drop` down, TURF_OUT out, with its underside and a strip on top; mitred at the corners,
+    closed at the ends of an open edge."""
+    P, N = [np.asarray(p, float) for p in pts], [np.asarray(n, float) for n in normals]
+    O = []                                      # the outer line through each point
+    for i in range(len(P)):
+        a = N[i - 1] if i > 0 or closed else N[0]
+        b = N[i] if i < len(N) else N[0] if closed else N[-1]
+        m = a + b; lm = np.linalg.norm(m)
+        m = m / lm if lm > 1e-6 else a
+        O.append(np.array((*(P[i][:2] + m * TURF_OUT / max(0.5, m @ a)), P[i][2])))
+    dz = np.array((0, 0, drop))
+    for k, n in enumerate(N):
+        p, q, op, oq = P[k], P[k + 1], O[k], O[k + 1]
+        parts.face((op, oq, oq - dz, op - dz), (*n, 0), turf=1)
+        parts.face((p, q, oq, op), (0, 0, 1), turf=1)
+        parts.face((p - dz, q - dz, oq - dz, op - dz), (0, 0, -1), turf=1)
+    if not closed:
+        for p, o, out in ((P[0], O[0], P[0] - P[1]), (P[-1], O[-1], P[-1] - P[-2])):
+            parts.face((p, o, o - dz, p - dz), (*out[:2], 0), turf=1)
+
+def add_turf(walls, parts):
+    """Turf over the top edge of every wall with land on top (less far down where the wall is short or
+    stands in water)."""
+    for w in walls:
+        free = w["top"] - w["foot"] - (WATER_LEVEL * LAKE_DEPTH if w["lo"] in WATER else 0)
+        turf(parts, [(x, y, w["top"]) for x, y in w["P"]], w["n"], min(TURF_DROP, 0.7 * free), w["closed"])
+    print(f"Turf: {len(walls)} walls.")
+
+
+# ---------- step 8: grass cards ----------
+def near_segments(pts, seg, reach):
+    """Which points (n, 2) lie within `reach` of any segment (m, 2, 2). The segments are cut into pieces
+    at most `reach` long, hashed by their middles into cells 2 x reach wide; a point only measures the
+    pieces in its 3 x 3 cells (if any: a grid of the cells with pieces around says)."""
+    near = np.zeros(len(pts), bool)
+    if not len(seg) or not len(pts):
+        return near
+    d = seg[:, 1] - seg[:, 0]
+    k = np.maximum(1, np.ceil(np.hypot(*d.T) / reach)).astype(int)
+    own = np.repeat(np.arange(len(seg)), k)
+    f = (np.arange(len(own)) - np.repeat(np.cumsum(k) - k, k)) / k[own]
+    e = d[own] / k[own][:, None]
+    a = seg[own, 0] + d[own] * f[:, None]
+    o = np.minimum(pts.min(0), a.min(0)) - 4 * reach
+    sc, pc = (np.floor((q - o) / (2 * reach)).astype(np.int64) for q in (a + e / 2, pts))
+    occ = np.zeros(tuple(np.maximum(sc.max(0), pc.max(0)) + 2), bool)
+    occ[sc[:, 0], sc[:, 1]] = True
+    occ[1:] |= occ[:-1].copy(); occ[:-1] |= occ[1:].copy(); occ[:, 1:] |= occ[:, :-1].copy(); occ[:, :-1] |= occ[:, 1:].copy()
+    some = np.flatnonzero(occ[pc[:, 0], pc[:, 1]])
+    key = lambda c: c[:, 0] * 1000003 + c[:, 1]
+    sk = key(sc); order = np.argsort(sk); sk = sk[order]
+    pts, pc = pts[some], pc[some]
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            q = key(pc + (dx, dy))
+            lo = np.searchsorted(sk, q); n = np.searchsorted(sk, q, 'right') - lo
+            pi = np.repeat(np.arange(len(pts)), n)
+            si = order[np.repeat(lo, n) + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)]
+            w = pts[pi] - a[si]
+            t = np.clip((w * e[si]).sum(1) / np.maximum((e[si] ** 2).sum(1), 1e-12), 0, 1)
+            near[some[pi[np.hypot(*(w - e[si] * t[:, None]).T) < reach]]] = True
+    return near
+
 def add_grass(obj, bridges):
     """One object "Grass": up to GRASS_DENSITY upright square cards per m2 on flat, non-`rock` ground
     at any height (the floor, plateau tops) and on the bridge decks, thinned by Perlin noise into
@@ -1760,23 +2038,24 @@ def add_grass(obj, bridges):
         return None
     grng = np.random.default_rng(SEED * 3571 + 11)
     smax = GRASS_SIZE[1]
-    reach = smax / 2 + GRASS_MARGIN + 0.05                 # (+ half the outline sample spacing)
+    reach = smax / 2 + GRASS_MARGIN
 
     def mesh_arrays(me):
-        """Vertices, triangles (vertex indices) and per triangle: rock, area, normal z."""
+        """Vertices, triangles (vertex indices) and per triangle: rock or turf, area, normal z."""
         me.calc_loop_triangles()
         n = len(me.loop_triangles)
         co = np.empty(len(me.vertices) * 3); me.vertices.foreach_get('co', co)
         tri = np.empty(n * 3, int); me.loop_triangles.foreach_get('vertices', tri)
         poly = np.empty(n, int); me.loop_triangles.foreach_get('polygon_index', poly)
-        rock = np.zeros(len(me.polygons), np.int32)
-        if 'rock' in me.attributes:
-            me.attributes['rock'].data.foreach_get('value', rock)
+        flags = np.zeros((2, len(me.polygons)), np.int32)
+        for f, k in zip(flags, ('rock', 'turf')):
+            if k in me.attributes:
+                me.attributes[k].data.foreach_get('value', f)
         co, tri = co.reshape(-1, 3), tri.reshape(-1, 3)
         t = co[tri]
         cr = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
         area = np.linalg.norm(cr, axis=1) / 2
-        return co, tri, rock[poly], area, cr[:, 2] / np.maximum(2 * area, 1e-12)
+        return co, tri, flags[0][poly], flags[1][poly], area, cr[:, 2] / np.maximum(2 * area, 1e-12)
 
     def welded_edges(co, tri, pick):
         """Edges (xy pairs) of the chosen triangles and how many of them use each (vertices at
@@ -1787,15 +2066,6 @@ def add_grass(obj, bridges):
         e, used = np.unique(e, axis=0, return_counts=True)
         return (uc[:, :2] / 1e4)[e], used                        # (n, 2, 2), (n,)
 
-    def samples(seg, step=0.1):
-        """Points every `step` m along segments (n, 2, 2), ends included."""
-        d = seg[:, 1] - seg[:, 0]
-        k = np.maximum(1, np.ceil(np.hypot(d[:, 0], d[:, 1]) / step)).astype(int)
-        own = np.repeat(np.arange(len(seg)), k + 1)
-        first = np.cumsum(k + 1) - (k + 1)
-        t = (np.arange(len(own)) - first[own]) / k[own]
-        return seg[own, 0] + d[own] * t[:, None]
-
     def scatter(co, tri, area, pick):
         """Random points on the chosen triangles, GRASS_DENSITY per m2, kept with a Perlin-noise chance."""
         idx = np.flatnonzero(pick)
@@ -1805,62 +2075,33 @@ def add_grass(obj, bridges):
         t = co[tri[grng.choice(idx, n, p=area[idx] / area[idx].sum())]]
         r, s = np.sqrt(grng.random(n))[:, None], grng.random(n)[:, None]
         p = (1 - r) * t[:, 0] + r * (1 - s) * t[:, 1] + r * s * t[:, 2]
-        keep = [0.5 + GRASS_CONTRAST * noise.noise(Vector((x / GRASS_PATCH, y / GRASS_PATCH, 3.7))) > grng.random()
-                for x, y in p[:, :2].tolist()]
-        return p[keep]
+        dense = np.fromiter((noise.noise((x, y, 3.7)) for x, y in (p[:, :2] / GRASS_PATCH).tolist()), float, n)
+        return p[0.5 + GRASS_CONTRAST * dense > grng.random(n)]
 
-    sets = []                                                    # per surface: points, outline samples
-    co, tri, rock, area, nz = mesh_arrays(obj.data)
+    sets = []                                                    # per surface: points, its outline
+    co, tri, rock, turf, area, nz = mesh_arrays(obj.data)
     zmax = np.abs(co[tri][:, :, 2]).max(1)
-    ground = (nz > 0.999) & (rock == 0)
+    ground = (nz > 0.999) & (rock == 0) & (turf == 0)           # (turf: no cards on its top strip)
     seg, used = welded_edges(co, tri, ground)
     rseg, _ = welded_edges(co, tri, (zmax < 0.5 * S) & (rock == 1))   # rocks standing on the ground
-    outline = np.concatenate([seg[used == 1], rseg])
-    sets.append((scatter(co, tri, area, ground), samples(outline) if len(outline) else None))
-    trees = [bvh(obj.data)]
+    sets.append((scatter(co, tri, area, ground), np.concatenate([seg[used == 1], rseg])))
+    solid = [obj]
     if bridges is not None:
-        bco, btri, _, barea, bnz = mesh_arrays(bridges.data)
-        deck = bnz > 0.999
+        bco, btri, _, bturf, barea, bnz = mesh_arrays(bridges.data)
+        deck = (bnz > 0.999) & (bturf == 0)
         seg, used = welded_edges(bco, btri, deck)
-        sets.append((scatter(bco, btri, barea, deck), samples(seg[used == 1])))
-        trees.append(bvh(bridges.data))
-
-    def blocked(x, y, z):
-        """Inside a solid (a rock), or something above within the card's height."""
-        for tr in trees:
-            loc, nrm, _, dist = tr.ray_cast(Vector((x, y, z + 0.02)), Vector((0, 0, 1)))
-            if loc is not None and (nrm.z > 0 or dist < smax + GRASS_MARGIN):
-                return True
-        return False
-
-    def near_outline(pts, smp):
-        """Which points may lie within reach of an outline sample (a coarse grid of cells `reach`
-        wide around the samples); only these need the exact KDTree test."""
-        if smp is None or not len(smp) or not len(pts):
-            return np.zeros(len(pts), bool)
-        lo = smp.min(0)
-        k = np.floor((smp - lo) / reach).astype(int) + 1
-        marked = np.zeros(tuple(k.max(0) + 2), bool)
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                marked[k[:, 0] + dx, k[:, 1] + dy] = True
-        q = np.floor((pts[:, :2] - lo) / reach).astype(int) + 1
-        ok = (q >= 0).all(1) & (q < marked.shape).all(1)
-        out = np.zeros(len(pts), bool)
-        out[ok] = marked[q[ok, 0], q[ok, 1]]
-        return out
+        sets.append((scatter(bco, btri, barea, deck), seg[used == 1]))
+        solid.append(bridges)
+    vs, fs = [], []                                              # one tree for the land and bridges
+    for o in solid:
+        fs += [[i + len(vs) for i in p.vertices] for p in o.data.polygons]; vs += [v.co for v in o.data.vertices]
+    tree, up = BVHTree.FromPolygons(vs, fs), (0, 0, 1)
 
     base = []
-    for pts, smp in sets:
-        near = near_outline(pts, smp)
-        edge = None
-        if near.any():
-            edge = KDTree(max(1, len(smp)))
-            for i, (x, y) in enumerate(smp.tolist()):
-                edge.insert((x, y, 0.0), i)
-            edge.balance()
-        for (x, y, z), nr in zip(pts.tolist(), near.tolist()):
-            if (not nr or edge.find((x, y, 0.0))[2] >= reach) and not blocked(x, y, z):
+    for pts, seg in sets:
+        for x, y, z in pts[~near_segments(pts[:, :2], seg, reach)].tolist():
+            loc, nrm, _, dist = tree.ray_cast((x, y, z + 0.02), up)
+            if loc is None or nrm.z <= 0 and dist >= smax + GRASS_MARGIN:   # not in a rock, nothing low above
                 base.append((x, y, z))
     n = len(base)
     if not n:
@@ -1884,24 +2125,34 @@ def add_grass(obj, bridges):
     return link_object("Grass", me)
 
 
-def generate():
+def generate(water_ready=None):
+    """The whole tile at the 3D cursor; water_ready(water, falls) is called as soon as those are final."""
     if bpy.context.object and bpy.context.object.mode != 'OBJECT':
         bpy.ops.object.mode_set(mode='OBJECT')
     L = build_labels(build_field())
     arcs = trace_arcs(L)
-    comps, outer = patch_sides(arcs, L)
+    patches, outer = patch_sides(arcs, L)
     simplify_arcs(arcs)
-    lakes = add_lakes(arcs, L, comps, outer)
+    lakes = add_lakes(arcs, L, patches, outer)
     add_rivers(arcs, lakes)
     obj, tops = build_mesh(arcs, L)
     for o in bpy.context.selected_objects:
         o.select_set(False)
     obj.select_set(True); bpy.context.view_layer.objects.active = obj
     print(f"Mesas: {len(arcs)} outline arcs, {len(obj.data.polygons)} triangles.")
+    walls = walls_of(obj, arcs)
     mark_lake_floors(obj)
     bridges = add_bridges(heightfield(obj.data), L)
     water, falls = add_water(tops, {b for k, b in lakes if k})
-    add_stubs(obj, [bridges, water, falls])
+    if water_ready:
+        water_ready(water, falls)
+    spans = add_buttresses(obj, walls, [bridges, water, falls])
+    parts = Parts()
+    add_stubs(obj, [bridges, water, falls], parts)
+    add_wall_rocks(walls, spans, parts)
+    add_turf(walls, parts)
+    add_parts(obj, parts)
     add_grass(obj, bridges)
 
-generate()
+if __name__ == "__main__":
+    generate()

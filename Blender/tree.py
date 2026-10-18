@@ -6,6 +6,7 @@
 #        mesa_generator.py first) the trees are scattered on its land, else lined up.
 
 import bpy, bmesh, math, random
+import numpy as np
 from mathutils import Vector
 
 # ---------------- settings ----------------
@@ -166,8 +167,11 @@ def scatter():
         fs += [tuple(i + len(vs) for i in p) for p in f]; vs += v
     terrain = BVHTree.FromPolygons(vs, fs)
     floor = BVHTree.FromPolygons(*world_tris(mesas))
-    water = [BVHTree.FromPolygons(*world_tris(o)) for o in (bpy.data.objects.get("Water"),) if o]
-    bridge = [BVHTree.FromPolygons(*world_tris(o)) for o in (bpy.data.objects.get("Bridges"),) if o]
+    vs, fs = [], []                             # what must not be over the land: water and bridges
+    for o in filter(None, map(bpy.data.objects.get, ("Water", "Bridges"))):
+        v, f = world_tris(o)
+        fs += [tuple(i + len(vs) for i in p) for p in f]; vs += v
+    over = BVHTree.FromPolygons(vs, fs) if fs else None
     # per design: its triangles (around its foot), how far it reaches sideways, its trunk's half width
     info = []
     for t in built:
@@ -181,18 +185,16 @@ def scatter():
     for p in mesas.data.polygons:
         if p.normal.z > 0.999:
             k = round((mw @ p.center).z, 2); area[k] = area.get(k, 0.0) + p.area
-    levels = [k for k, v in area.items() if v > 5000.0 * WORLD_SCALE ** 2]
+    levels = {k for k, v in area.items() if v > 5000.0 * WORLD_SCALE ** 2}
+    down = Vector((0, 0, -1))
     def ground(x, y):
         """Height of flat dry land at (x, y) on the ground or a tier, or None."""
-        top = Vector((x, y, 2000.0)); down = Vector((0, 0, -1))
+        top = Vector((x, y, 2000.0))
         p, n, _, _ = floor.ray_cast(top, down)
-        if p is None or n.z < 0.999 or min(abs(p.z - h) for h in levels) > 0.01:
+        if p is None or n.z < 0.999 or round(p.z, 2) not in levels:
             return None
-        for b in water + bridge:
-            q = b.ray_cast(top, down)[0]
-            if q is not None and q.z > p.z - 1.0:
-                return None
-        return p.z
+        q = over.ray_cast(top, down)[0] if over else None
+        return None if q is not None and q.z > p.z - 1.0 else p.z
     placed, cells, C = [], {}, 30.0 * WORLD_SCALE           # placed: (x, y, reach, bvh); cells: spatial hash
     def near(x, y, r):
         for cx in range(int((x - r) // C) - 2, int((x + r) // C) + 3):
@@ -291,13 +293,26 @@ def scatter():
     at_trees = rocks
     found, tries = 0, 0
     cliff_groups = round(ROCK_CLIFF * WORLD_SCALE)
-    while found < cliff_groups and tries < cliff_groups * 100:    # at the foot of cliffs
+    feet, cum = [], []                          # spots: along the walls' bottom edges (not rock or turf), by length
+    skip = np.zeros(len(mesas.data.polygons), np.int32)
+    for k in ("rock", "turf"):
+        if k in mesas.data.attributes:
+            f = np.empty_like(skip); mesas.data.attributes[k].data.foreach_get("value", f); skip |= f
+    for p in mesas.data.polygons:
+        if abs(p.normal.z) < 0.01 and not skip[p.index]:
+            v = [mw @ mesas.data.vertices[i].co for i in p.vertices]
+            lo = min(c.z for c in v)
+            e = [c for c in v if c.z < lo + 1e-3]
+            if len(e) == 2 and (e[1] - e[0]).length > 0.1:
+                feet.append((e[0], e[1], mw.to_3x3() @ p.normal)); cum.append((cum[-1] if cum else 0) + (e[1] - e[0]).length)
+    while feet and found < cliff_groups and tries < cliff_groups * 20:    # at the foot of cliffs
         tries += 1
-        x = rng.uniform(-half, half) + mesas.location.x; y = rng.uniform(-half, half) + mesas.location.y
+        a, b, n = rng.choices(feet, cum_weights=cum)[0]
+        c = a.lerp(b, rng.random()) + n * rng.uniform(1.5, 3.5)
+        x, y = c.x, c.y
         z = ground(x, y)
         if z is None:
             continue
-        top = Vector((0, 0, 2000.0)); down = Vector((0, 0, -1))
         wall = False
         for k in range(8):                      # land 2 m+ higher within 3 m: a cliff foot
             u, v = 3.0 * math.cos(k * math.pi / 4), 3.0 * math.sin(k * math.pi / 4)

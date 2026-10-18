@@ -2,7 +2,8 @@
 #   Every upward face of the tiles' water ("Water 1", ...) is rasterized into a SIZE x SIZE grid over the
 #   world's square. The current is potential flow: summit lakes are springs (face attribute `spring`, from
 #   mesa_generator.py), the world's edge drains (the Rim Waterfall) and a basin with no way out seeps away
-#   at its lowest level. So it follows the channels, runs fast where they're narrow and slow where they're
+#   at its lowest level (solved by conjugate gradient with a multigrid preconditioner: aggregation of 2x2 texels,
+#   as in Notay's AGMG). So it follows the channels, runs fast where they're narrow and slow where they're
 #   wide, and passes over the falls into the water below (the tops of the waterfall slabs, "Waterfalls 1", ...,
 #   are rasterized too: they bridge each lake's mouth to the hole cut in the water below).
 #   Curl-noise eddies (Bridson et al., SIGGRAPH 2007), faded out at the shores so they slide along them,
@@ -18,7 +19,6 @@
 
 import bpy, bmesh, re, math
 import numpy as np
-from collections import deque
 
 SEED        = 1
 SIZE        = 1024          # texels per side of the map (~4 m each on a 2x2 world)
@@ -27,7 +27,8 @@ MAX_SPEED   = 3.0           # m/s: and none faster (potential flow spikes round 
 EDDY_SPEED  = 0.25          # m/s: the eddies, at their fastest
 EDDY_SIZE   = 80.0          # m: their size
 EDDY_SHORE  = 24.0          # m: they fade out this close to a shore
-MAX_ITER    = 6000          # conjugate gradient iterations, at most
+MAX_ITER    = 300           # conjugate gradient iterations, at most,
+TOLERANCE   = 1e-4          #   stopping once the residual is this share of the springs
 SHORE_OUT   = 8.0           # m: the shore distance is stored from this far outside the water
 SHORE_REACH = 56.0          #   to this far inside it (B: 0.25 m steps; beyond, the water is deep)
 LIP_REACH   = 32.0          # m: the distance to a fall's lip, up to this far (A)
@@ -78,74 +79,99 @@ def rasterize(objs, x0, y0, h):
             z[J, I] = t[0, 2] - (nn[0] * (px - t[0, 0]) + nn[1] * (py - t[0, 1])) / nn[2]
     return wet, z, spring
 
-def neighbours(wet):
-    """The wet cells (flat indices), and per direction (+x, -x, +y, -y) each one's neighbour as an index
-    into them: len(cells) for a dry cell, len(cells) + 1 for one off the map."""
-    cells = np.flatnonzero(wet); n = len(cells)
-    index = np.full(SIZE * SIZE, n); index[cells] = np.arange(n)
-    j, i = np.divmod(cells, SIZE)
-    nb = []
-    for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-        x, y = i + di, j + dj
-        off = (x < 0) | (x >= SIZE) | (y < 0) | (y >= SIZE)
-        nb.append(np.where(off, n + 1, index[np.clip(y, 0, SIZE - 1) * SIZE + np.clip(x, 0, SIZE - 1)]))
-    return cells, np.array(nb)
+def bodies(wet):
+    """Connected bodies of water: a body number per cell (-1 dry). Runs of wet cells along x, joined
+    where they touch across y (union-find over the runs)."""
+    start = wet & ~np.pad(wet, ((0, 0), (1, 0)))[:, :-1]
+    run = (np.cumsum(start) - 1).reshape(wet.shape)
+    both = wet[:-1] & wet[1:]
+    pairs = np.unique(np.stack([run[:-1][both], run[1:][both]], 1), axis=0)
+    parent = list(range(int(run.max()) + 1))
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]; x = parent[x]
+        return x
+    for a, b in pairs.tolist():
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    return np.where(wet, np.array([find(x) for x in range(len(parent))])[run], -1)
 
-def components(nb, n):
-    """Connected bodies of water: a body number per wet cell."""
-    comp = np.full(n, -1)
-    for start in range(n):
-        if comp[start] >= 0:
-            continue
-        comp[start] = start; queue = deque([start])
-        while queue:
-            c = queue.popleft()
-            for d in nb[:, c]:
-                if d < n and comp[d] < 0:
-                    comp[d] = start; queue.append(d)
-    return comp
-
-def sources(nb, n, z, spring):
+def sources(wet, z, spring):
     """Springs, and for each body that doesn't reach the world's edge an even sink over its lowest
     level as strong as its springs (else it has no steady flow)."""
-    comp = components(nb, n)
-    edge = np.zeros(n, bool); edge[(nb == n + 1).any(0)] = True
+    body = bodies(wet)
+    edge = np.zeros(wet.shape, bool); edge[[0, -1]] = True; edge[:, [0, -1]] = True
+    open_ = set(np.unique(body[edge & wet]).tolist())
     b = spring.astype(float)
-    for c in np.unique(comp[spring]):
-        body = comp == c
-        if edge[body].any():
-            continue
-        low = body & (z <= z[body].min() + 0.5)
-        b[low] -= b[body].sum() / low.sum()
+    for c in set(np.unique(body[spring]).tolist()) - open_:
+        m = body == c
+        low = m & (z <= z[m].min() + 0.5)
+        b[low] -= b[m].sum() / low.sum()
     return b
 
-def solve(nb, n, b):
-    """Potential p with -laplacian(p) = b over the wet cells: zero-flux shores, p = 0 off the map.
-    Conjugate gradient (the system is symmetric; closed bodies are consistent)."""
-    deg = (nb != n).sum(0).astype(float)
-    def A(p):
-        q = np.append(p, (0.0, 0.0))
-        return deg * p - q[nb].sum(0)
-    x, r = np.zeros(n), b.copy()
-    rr = r @ r
-    if rr == 0:
-        return x
-    p, tol = r.copy(), rr * 1e-10
-    for it in range(MAX_ITER):
-        Ap = A(p); a = rr / (p @ Ap)
-        x += a * p; r -= a * Ap
-        rn = r @ r
-        if rn < tol:
-            break
-        p = r + (rn / rr) * p; rr = rn
-    print(f"Flow: solved in {it + 1} iterations (residual {math.sqrt(rn / (b @ b)):.1e}).")
+def levels(wet):
+    """The Laplacian over the wet cells (off the map p = 0), as (diagonal, couplings to the +x and +y
+    neighbours, damped Jacobi weights), and coarser and coarser versions of it, each summing 2x2 blocks of
+    the one before (aggregation; Galerkin, so nothing leaks across a dry gap)."""
+    pad = np.pad(wet, 1, constant_values=True)
+    deg = (pad[1:-1, 2:].astype(float) + pad[1:-1, :-2] + pad[2:, 1:-1] + pad[:-2, 1:-1]) * wet
+    L = [(deg, (wet[:, :-1] & wet[:, 1:]).astype(float), (wet[:-1] & wet[1:]).astype(float))]
+    rows, cols = lambda a: a[0::2] + a[1::2], lambda a: a[:, 0::2] + a[:, 1::2]
+    while len(L[-1][0]) > 8 and len(L[-1][0]) % 2 == 0:
+        d, wx, wy = L[-1]
+        L.append((cols(rows(d)) - 2 * (rows(wx[:, 0::2]) + cols(wy[0::2])), rows(wx[:, 1::2]), cols(wy[1::2])))
+    return [(d, wx, wy, np.where(d > 0, 0.8 / np.maximum(d, 1e-12), 0)) for d, wx, wy in L]
+
+def laplacian(p, lv):
+    d, wx, wy, _ = lv
+    q = d * p
+    q[:, :-1] -= wx * p[:, 1:]; q[:, 1:] -= wx * p[:, :-1]
+    q[:-1] -= wy * p[1:]; q[1:] -= wy * p[:-1]
+    return q
+
+def vcycle(r, L, k=0):
+    """An approximate inverse of level k (symmetric, so it can precondition CG): 2 Jacobi sweeps, the
+    coarser level's correction (over-weighted: aggregation under-corrects), 2 sweeps; the coarsest just
+    sweeps."""
+    lv, inv = L[k], L[k][3]
+    x = inv * r
+    for _ in range(60 if k == len(L) - 1 else 1):
+        x += inv * (r - laplacian(x, lv))
+    if k < len(L) - 1:
+        e = r - laplacian(x, lv)
+        c = vcycle(e[0::2, 0::2] + e[1::2, 0::2] + e[0::2, 1::2] + e[1::2, 1::2], L, k + 1)
+        x += 1.8 * np.repeat(np.repeat(c, 2, 0), 2, 1) * (lv[0] > 0)
+        for _ in range(2):
+            x += inv * (r - laplacian(x, lv))
     return x
 
-def gradient(nb, n, p, h):
+def solve(wet, b):
+    """Potential p with -laplacian(p) = b over the wet cells: zero-flux shores, p = 0 off the map.
+    Conjugate gradient preconditioned by a multigrid V-cycle (the system is symmetric; closed bodies
+    are consistent)."""
+    L = levels(wet)
+    x, r, bb = np.zeros(wet.shape), b.copy(), (b * b).sum()
+    if bb == 0:
+        return x
+    z = vcycle(r, L); p = z.copy(); rz = (r * z).sum()
+    for it in range(MAX_ITER):
+        Ap = laplacian(p, L[0]); a = rz / (p * Ap).sum()
+        x += a * p; r -= a * Ap
+        rr = (r * r).sum()
+        if rr < TOLERANCE ** 2 * bb:
+            break
+        z = vcycle(r, L); rzn = (r * z).sum()
+        p = z + (rzn / rz) * p; rz = rzn
+    print(f"Flow: solved in {it + 1} iterations (residual {math.sqrt(rr / bb):.1e}).")
+    return x
+
+def gradient(wet, p, h):
     """-grad p per wet cell: across a shore the neighbour counts as the cell itself, off the map as 0."""
-    q = np.append(p, 0.0)
-    v = [np.where(nb[d] == n, p, q[np.minimum(nb[d], n)]) for d in range(4)]
-    return -(v[0] - v[1]) / (2 * h), -(v[2] - v[3]) / (2 * h)
+    q, w = np.pad(p, 1), np.pad(wet, 1, constant_values=True)
+    J, I = wet.shape
+    nb = lambda dj, di: np.where(w[1 + dj:J + 1 + dj, 1 + di:I + 1 + di], q[1 + dj:J + 1 + dj, 1 + di:I + 1 + di], p)
+    return -(nb(0, 1) - nb(0, -1)) / (2 * h) * wet, -(nb(1, 0) - nb(-1, 0)) / (2 * h) * wet
 
 def eddies(wet, x0, y0, h):
     """Divergence-free eddies: the curl of a smooth noise that fades to 0 at the shores."""
@@ -244,14 +270,10 @@ def bake():
     h = size / SIZE
     falls = fall_objects()
     wet, z, spring = rasterize(objs + falls, x0, y0, h)
-    cells, nb = neighbours(wet)
-    n = len(cells)
-    p = solve(nb, n, sources(nb, n, z.ravel()[cells], spring.ravel()[cells]))
-    gx, gy = gradient(nb, n, p, h)
-    speed = np.hypot(gx, gy)
-    scale = RIVER_SPEED / max(np.percentile(speed, 99), 1e-12)
+    gx, gy = gradient(wet, solve(wet, sources(wet, z, spring)), h)
+    scale = RIVER_SPEED / max(np.percentile(np.hypot(gx, gy)[wet], 99), 1e-12)
     vx, vy = eddies(wet, x0, y0, h)
-    vx.ravel()[cells] += gx * scale; vy.ravel()[cells] += gy * scale
+    vx += gx * scale; vy += gy * scale
     v = np.hypot(vx, vy); k = np.minimum(1, MAX_SPEED / np.maximum(v, 1e-12))
     vx, vy, v = vx * k, vy * k, v * k
     vmax = float(v.max()) or 1.0
@@ -266,7 +288,7 @@ def bake():
     sc = bpy.context.scene
     sc["flow_rect"], sc["flow_vmax"] = [float(x0), float(y0), float(size)], vmax
     sc["flow_ranges"] = [SHORE_OUT, SHORE_REACH, LIP_REACH]
-    print(f"Flow: {n} wet texels of {h:.2f} m, {int(spring.sum())} springs, fastest {vmax:.2f} m/s, "
+    print(f"Flow: {wet.sum()} wet texels of {h:.2f} m, {int(spring.sum())} springs, fastest {vmax:.2f} m/s, "
           f"{len(shore)} shore and {len(lips)} fall lip edges -> {PATH}")
 
 

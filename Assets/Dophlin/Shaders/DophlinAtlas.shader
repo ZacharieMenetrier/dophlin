@@ -3,8 +3,8 @@
 // Per-face data comes from Blender's export (dophlin_unity_export.py):
 //   vertex colour: r wall, g rock, b wood, a leaf.
 // Lit per texel (TexelLighting.hlsl): sun and shadows are sampled at the centre of each 32 px tile texel.
-// No ShadowCaster pass: the static world casts into HeightFogFeature's cached clipmap, URP's realtime shadows
-// only hold moving objects.
+// No ShadowCaster pass: the static world casts into HeightFogFeature's cached clipmap. Moving objects cast no
+// sun shadow (URP's are off), only blob shadows.
 Shader "Dophlin/Atlas"
 {
     Properties
@@ -22,8 +22,6 @@ Shader "Dophlin/Atlas"
             HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
-            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile_fragment _ DOPHLIN_UNLIT
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "TexelLighting.hlsl"

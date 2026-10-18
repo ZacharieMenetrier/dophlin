@@ -88,7 +88,7 @@ public class SunShadowCache
             return !m || m.GetShaderPassEnabled("ShadowCaster");
         }
 
-        // Moving objects cast realtime shadows instead (URP's, short range): never freeze them into the cache.
+        // Moving objects cast blob shadows instead (BlobShadowFeature): never freeze them into the cache.
         static bool Moves(Renderer r) =>
             r.GetComponentInParent<Rigidbody>() || r.GetComponentInParent<CharacterController>() || r.GetComponentInParent<Animator>();
     }

@@ -39,8 +39,6 @@ Shader "Dophlin/Water"
             HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
-            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile_fragment _ DOPHLIN_UNLIT
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "TexelLighting.hlsl"
@@ -136,13 +134,13 @@ Shader "Dophlin/Water"
 
                 // The sun's highlight: URP's GGX (Zioma, "Optimizing PBR for Mobile", SIGGRAPH 2015), with the slope variance
                 // the far ripples lost added to its roughness, in the sun shadows.
-                Light sun = GetMainLight(TransformWorldToShadowCoord(texelWS), texelWS, half4(1, 1, 1, 1));
+                Light sun = GetMainLight();
                 float3 L = sun.direction, H = normalize(L + V);
                 float NoL = saturate(dot(N, L)), NoH = saturate(dot(N, H)), LoH = saturate(dot(L, H));
                 float a2 = _Roughness * _Roughness + _Ripple * _Ripple * (1 - k * k), a = sqrt(a2);
                 float d = NoH * NoH * (a2 - 1) + 1.0001;
                 float spec = a2 / (d * d * max(0.1, LoH * LoH) * (4 * a + 2)) * Schlick(LoH) * NoL;
-                float shadow = sun.shadowAttenuation * sun.distanceAttenuation;
+                float shadow = sun.distanceAttenuation;
                 if (spec > 0) shadow *= DophlinSurfaceShadow(texelWS, n);
 
                 return half4(diffuse * (1 - F) + sky * F + SkyDimSun(sun.color) * spec * shadow, 1);

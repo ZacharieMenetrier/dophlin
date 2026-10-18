@@ -24,11 +24,12 @@ im = bpy.data.images.load(ATLAS, check_existing=True)
 # ---------- UVs + kind per face ----------
 def project(me, mw, tree=False):
     """Box-project UVs (TILE m per tile) from `mw @` the mesh's coordinates and set `kind`
-    (0 top, 1-3 wall stratum). Trees: their linked copies share the mesh, so the mesh's own
+    (0 top or turf, 1-3 wall stratum). Trees: their linked copies share the mesh, so the mesh's own
     coordinates (mw = identity), and `wood` = 1 on faces that are not leaves."""
     bm = bmesh.new(); bm.from_mesh(me)
     uv = bm.loops.layers.uv.verify()
     kind = bm.faces.layers.float.get('kind') or bm.faces.layers.float.new('kind')
+    turf = bm.faces.layers.int.get('turf')     # turf hanging over the walls' top edges: like the ground
     if tree:
         leaf = bm.faces.layers.int.get('leaf') or bm.faces.layers.int.new('leaf')
         wood = bm.faces.layers.int.get('wood') or bm.faces.layers.int.new('wood')
@@ -41,7 +42,7 @@ def project(me, mw, tree=False):
             co = mw @ l.vert.co
             l[uv].uv = (co[ax[0]] / TILE, co[ax[1]] / TILE)
         z = (mw @ f.calc_center_median()).z
-        f[kind] = 0 if f.normal.z > 0.7 else 1 + int(z // BAND) % 2
+        f[kind] = 0 if f.normal.z > 0.7 or turf and f[turf] else 1 + int(z // BAND) % 2
         if tree:
             f[wood] = 0 if f[leaf] else 1
     bm.to_mesh(me); bm.free()

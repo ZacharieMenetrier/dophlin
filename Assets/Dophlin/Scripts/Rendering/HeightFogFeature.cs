@@ -88,7 +88,7 @@ public class HeightFogFeature : ScriptableRendererFeature
     public override void Create()
     {
         shadowPass = new SunShadowPass(this) { renderPassEvent = RenderPassEvent.BeforeRenderingOpaques };
-        fogPass = new FogPass(this) { renderPassEvent = RenderPassEvent.AfterRenderingSkybox };
+        fogPass = new FogPass(this) { renderPassEvent = RenderPassEvent.AfterRenderingSkybox, requiresIntermediateTexture = true };
 #if UNITY_EDITOR
         UnityEditor.EditorApplication.hierarchyChanged -= MarkCastersDirty;
         UnityEditor.EditorApplication.hierarchyChanged += MarkCastersDirty;
@@ -115,7 +115,8 @@ public class HeightFogFeature : ScriptableRendererFeature
         else Shader.SetGlobalVector(SunShadowCache.ShaderIDs.parameters, Vector4.zero);
         if (fogOn || skyOn)     // the sky's aerial perspective is applied by the same pass
         {
-            fogPass.ConfigureInput(ScriptableRenderPassInput.Depth);
+            // The fog samples the camera's depth attachment itself: no copy. A multisampled one can't be, so copy it then.
+            fogPass.ConfigureInput(renderingData.cameraData.cameraTargetDescriptor.msaaSamples > 1 ? ScriptableRenderPassInput.Depth : ScriptableRenderPassInput.None);
             renderer.EnqueuePass(fogPass);
         }
     }
@@ -197,7 +198,7 @@ public class HeightFogFeature : ScriptableRendererFeature
             public Material material;
             public MaterialPropertyBlock props;
             public int shaderPass;
-            public TextureHandle source, raw, history;
+            public TextureHandle source, depth, raw, history;
         }
 
         public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
@@ -211,6 +212,7 @@ public class HeightFogFeature : ScriptableRendererFeature
             var state = feature.states.Get(camera);
 
             var source = resources.activeColorTexture;
+            var depth = cameraData.cameraTargetDescriptor.msaaSamples > 1 ? resources.cameraDepthTexture : resources.activeDepthTexture;
             var desc = renderGraph.GetTextureDesc(source);
             desc.name = "_HeightFogColor";
             desc.clearBuffer = false;
@@ -223,9 +225,9 @@ public class HeightFogFeature : ScriptableRendererFeature
                 FogUniforms.ApplyGlobal();
                 using (var builder = renderGraph.AddRasterRenderPass<PassData>("Dophlin Height Fog", out var data))
                 {
-                    data.material = feature.material; data.props = state.analyticProps; data.shaderPass = 0; data.source = source;
+                    data.material = feature.material; data.props = state.analyticProps; data.shaderPass = 0; data.source = source; data.depth = depth;
                     builder.UseTexture(source);
-                    builder.UseTexture(resources.cameraDepthTexture);
+                    builder.UseTexture(depth);
                     builder.SetRenderAttachment(target, 0);
                     builder.SetRenderFunc((PassData d, RasterGraphContext context) => Draw(context.cmd, d));
                 }
@@ -263,8 +265,8 @@ public class HeightFogFeature : ScriptableRendererFeature
             var raw = renderGraph.CreateTexture(rawDesc);
             using (var builder = renderGraph.AddRasterRenderPass<PassData>("Dophlin Volumetric Raymarch", out var data))
             {
-                data.material = feature.material; data.props = state.rayProps; data.shaderPass = 1;
-                builder.UseTexture(resources.cameraDepthTexture);
+                data.material = feature.material; data.props = state.rayProps; data.shaderPass = 1; data.depth = depth;
+                builder.UseTexture(depth);
                 builder.SetRenderAttachment(raw, 0);
                 builder.SetRenderFunc((PassData d, RasterGraphContext context) => Draw(context.cmd, d));
             }
@@ -274,9 +276,9 @@ public class HeightFogFeature : ScriptableRendererFeature
             using (var builder = renderGraph.AddRasterRenderPass<PassData>("Dophlin Volumetric Resolve", out var data))
             {
                 data.material = feature.material; data.props = state.resolveProps; data.shaderPass = 2;
-                data.source = source; data.raw = raw; data.history = prev;
+                data.source = source; data.depth = depth; data.raw = raw; data.history = prev;
                 builder.UseTexture(source);
-                builder.UseTexture(resources.cameraDepthTexture);
+                builder.UseTexture(depth);
                 builder.UseTexture(raw);
                 builder.UseTexture(prev);
                 builder.SetRenderAttachment(target, 0);
@@ -295,6 +297,7 @@ public class HeightFogFeature : ScriptableRendererFeature
         static void Draw(RasterCommandBuffer cmd, PassData d)
         {
             if (d.source.IsValid()) d.props.SetTexture(IDs.blitTexture, (RTHandle)d.source);
+            d.props.SetTexture(IDs.cameraDepth, (RTHandle)d.depth);
             if (d.raw.IsValid()) d.props.SetTexture(IDs.raw, (RTHandle)d.raw);
             if (d.history.IsValid()) d.props.SetTexture(IDs.history, (RTHandle)d.history);
             cmd.DrawProcedural(Matrix4x4.identity, d.material, d.shaderPass, MeshTopology.Triangles, 3, 1, d.props);
@@ -402,6 +405,7 @@ public class HeightFogFeature : ScriptableRendererFeature
         public static readonly int prevViewProj = Shader.PropertyToID("_VolPrevViewProj");
         public static readonly int prevCameraPos = Shader.PropertyToID("_VolPrevCameraPos");
         public static readonly int blitTexture = Shader.PropertyToID("_BlitTexture");
+        public static readonly int cameraDepth = Shader.PropertyToID("_CameraDepthTexture");
         public static readonly int blitScaleBias = Shader.PropertyToID("_BlitScaleBias");
     }
 }

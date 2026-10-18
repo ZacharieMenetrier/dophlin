@@ -16,6 +16,7 @@ PROJECT = "/Users/zac/Documents/dophlin"
 A = PROJECT + "/Assets/Dophlin"
 SCRIPTS = PROJECT + "/Blender"      # world.py, mesa_generator.py, tree.py, texture_apply.py, flow.py
 TILES = 4
+GRASS_CELL = 128.0      # m: each tile's grass goes to Unity cut into square cells this wide, so cells out of view are culled
 UNITY_CLI = os.path.expanduser("~/.unity/bin/unity")
 
 
@@ -77,6 +78,48 @@ def shading_settings():
     return s
 
 
+def grass_cells(g):
+    """Grass object g cut into temporary objects, one per GRASS_CELL square of the world (by each card's centre),
+    named "<g> <i>": the Blender scene keeps one grass object per tile. Cards keep their UVs and material."""
+    me = g.data
+    n = len(me.polygons)
+    if not n: return []
+    st, tot, cen = np.empty(n, int), np.empty(n, int), np.empty(n * 3)
+    me.polygons.foreach_get("loop_start", st); me.polygons.foreach_get("loop_total", tot); me.polygons.foreach_get("center", cen)
+    vi = np.empty(len(me.loops), int); me.loops.foreach_get("vertex_index", vi)
+    uv = np.empty(len(me.loops) * 2, np.float32); me.uv_layers[0].data.foreach_get("uv", uv)
+    co = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get("co", co)
+    mw = np.array(g.matrix_world)
+    xy = cen.reshape(-1, 3) @ mw[:2, :3].T + mw[:2, 3]
+    cell = np.floor(xy / GRASS_CELL).astype(np.int64)
+    key = cell[:, 0] * 1000003 + cell[:, 1]
+    order = np.argsort(key, kind="stable")
+    cells = []
+    for i, faces in enumerate(np.split(order, np.flatnonzero(np.diff(key[order])) + 1)):
+        t = tot[faces]
+        loops = np.repeat(st[faces] - (np.cumsum(t) - t), t) + np.arange(t.sum())
+        verts, inv = np.unique(vi[loops], return_inverse=True)
+        c = bpy.data.meshes.new(f"{me.name} {i}")
+        c.vertices.add(len(verts)); c.vertices.foreach_set("co", co.reshape(-1, 3)[verts].ravel())
+        c.loops.add(len(loops)); c.loops.foreach_set("vertex_index", inv)
+        c.polygons.add(len(faces)); c.polygons.foreach_set("loop_start", np.cumsum(t) - t)
+        if not c.polygons[0].is_property_readonly("loop_total"):
+            c.polygons.foreach_set("loop_total", t)
+        c.update(calc_edges=True)
+        c.uv_layers.new(name="UVMap").data.foreach_set("uv", uv.reshape(-1, 2)[loops].ravel())
+        for m in me.materials: c.materials.append(m)
+        o = bpy.data.objects.new(f"{g.name} {i}", c)
+        o.matrix_world = g.matrix_world
+        bpy.context.scene.collection.objects.link(o)
+        cells.append(o)
+    return cells
+
+def remove_objects(objs):
+    for o in objs:
+        me = o.data
+        bpy.data.objects.remove(o); bpy.data.meshes.remove(me)
+
+
 def export_world():
     for d in ("Models/Trees", "Textures", "Data"):
         os.makedirs(f"{A}/{d}", exist_ok=True)
@@ -95,11 +138,14 @@ def export_world():
 
 
 def export_all():
-    # tiles: land, tunnels, bridges, water, grass and the rocks (placed once)
+    # tiles: land, tunnels, bridges, water, grass (in cells) and the rocks (placed once)
     for t in range(1, TILES + 1):
         rocks = [o for o in bpy.data.collections[f"Trees {t}"].objects if o.name.startswith("Rocks")]
-        grass = [o for o in bpy.data.collections[f"Tile {t}"].objects if o.name.startswith("Grass")]
-        export_fbx([o for n in ("Mesas", "Tunnels", "Bridges", "Water", "Waterfalls") if (o := bpy.data.objects.get(f"{n} {t}"))] + grass + rocks, f"{A}/Models/Tile{t}.fbx")
+        grass = [c for o in list(bpy.data.collections[f"Tile {t}"].objects) if o.name.startswith("Grass") for c in grass_cells(o)]
+        try:
+            export_fbx([o for n in ("Mesas", "Tunnels", "Bridges", "Water", "Waterfalls") if (o := bpy.data.objects.get(f"{n} {t}"))] + grass + rocks, f"{A}/Models/Tile{t}.fbx")
+        finally:
+            remove_objects(grass)
     export_fbx([bpy.data.objects["Rim Waterfall"]], f"{A}/Models/RimWaterfall.fbx")
 
     # trees: each design once, at the origin, + where its copies go

@@ -50,16 +50,15 @@ half BlobShadowAt(float3 positionWS, half3 normalWS)
     return 1 - keep;
 }
 
-// Main light (sun) with its shadows (URP's cascades if enabled, and the cached sun shadow clipmap of
-// HeightFogFeature), plus ambient light so shade is never pure black. With the physical sky, the sunlight is
-// dimmed by the atmosphere and the ambient light comes from the sky.
+// Main light (sun) with the static world's shadows (the cached sun shadow clipmap of HeightFogFeature; URP's
+// realtime shadows are off: moving objects only cast blob shadows), plus ambient light so shade is never pure black. With the physical sky, the sunlight is
+// dimmed by the atmosphere and the ambient light comes from the sky. Faces turned away from the sun sample no shadow.
 half3 TexelLighting(float3 snappedWS, half3 normalWS, half blob = 0)
 {
-    float4 shadowCoord = TransformWorldToShadowCoord(snappedWS);
-    Light sun = GetMainLight(shadowCoord, snappedWS, half4(1, 1, 1, 1));
+    Light sun = GetMainLight();
     half ndotl = saturate(dot(normalWS, sun.direction));
-    half shadow = sun.shadowAttenuation;
-    if (ndotl > 0) shadow *= DophlinSurfaceShadow(snappedWS, normalWS);
+    half shadow = 1;
+    if (ndotl > 0) shadow = DophlinSurfaceShadow(snappedWS, normalWS);
     half3 ambient = SkyActive() ? SkyAmbient(normalWS) : SampleSH(normalWS);
     return SkyDimSun(sun.color) * ndotl * shadow * sun.distanceAttenuation * (1 - blob) + ambient * (1 - blob * DOPHLIN_BLOB_AMBIENT);
 }
